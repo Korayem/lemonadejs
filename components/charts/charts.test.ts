@@ -5,7 +5,7 @@
  * pixel geometry would be a Chrome probe, but heights and slice counts are
  * deterministic and jsdom-checkable.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { store } from 'lemonadejs';
 import { render as t, verify } from 'lemonadejs/test';
 import Chart, { type ChartSeries } from '@lemonadejs/charts';
@@ -2492,5 +2492,51 @@ describe('components/charts — series options, trendlines and axes', () => {
         h.unmount();
         h = t(Chart, { type: 'radar', categories: ['A', 'B', 'C'], series: [{ data: [1, 2, 3], type: 'line' }] });
         expect(h.query('.lm-chart-radar-area')!.getAttribute('data-nofill')).toBe('true');
+    });
+
+    it('value-axis gutter widens from measured tick text even without yaxis.font.size (#2)', () => {
+        // jsdom has no 2D canvas: stub measureText to return 8.5px per character
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 8.5 }),
+        } as unknown as CanvasRenderingContext2D);
+        try {
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Q1', 'Q2'],
+                series: [{ name: 'Revenue', data: [41000.5, 64000.25] }],
+                valueprefix: 'USD ',
+                compact: false,
+                thousands: true,
+                decimals: 1,
+                yaxis: { title: 'Revenue' },
+            });
+            const st = styleN(h.query('.lm-chart-plotblock')!);
+            const m = st.match(/--lm-chart-gutter:(\d+)px/);
+            expect(m).not.toBeNull();
+            // 'USD 80,000.0' (12 chars * 8.5 = 102px) + 12px padding = 114px
+            expect(Number(m![1])).toBeGreaterThanOrEqual(112);
+            h.unmount();
+
+            // secondary right axis widens --lm-chart-gutter-r from measured right ticks too
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Q1', 'Q2'],
+                series: [
+                    { name: 'Units', type: 'bar', data: [10, 20] },
+                    { name: 'Revenue', type: 'line', axis: 'right', data: [41000.5, 64000.25] },
+                ],
+                valueprefix: 'USD ',
+                compact: false,
+                thousands: true,
+                decimals: 1,
+            });
+            const st2 = styleN(h.query('.lm-chart-plotblock')!);
+            const mr = st2.match(/--lm-chart-gutter-r:(\d+)px/);
+            expect(mr).not.toBeNull();
+            expect(Number(mr![1])).toBeGreaterThanOrEqual(112);
+        } finally {
+            spy.mockRestore();
+        }
     });
 });

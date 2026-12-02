@@ -228,10 +228,10 @@
 
 import { component, css, html, type View } from 'lemonadejs';
 import {
-    categoryCount, fontsOf, fontVars, isStrokeMarker, markerStroke, gridVars, normalize, radialGridVars, type NormKind, reverseCategories, outline, textOf, type Annotation, type ChartAxis, type ChartLegend, type ChartRAxis, type ChartText, type ChartOptions, type ChartSeries, type Model,
+    categoryCount, fontsOf, fontVars, isStrokeMarker, markerStroke, gridVars, normalize, radialGridVars, type ChartMetrics, type NormKind, reverseCategories, outline, textOf, type Annotation, type ChartAxis, type ChartLegend, type ChartRAxis, type ChartText, type ChartOptions, type ChartSeries, type Model,
     type NormPoint, type NormSeries, type PlotBand, type PlotLine, type RenderCtx, type TipRow,
 } from './model';
-import { compact, plain } from './helpers';
+import { compact, DEFAULT_CHART_FONT, plain } from './helpers';
 import { bars, boxplotChart, lollipopChart, ohlcChart, rangeChart, waterfallChart } from './cartesian';
 import { funnelChart, gaugeChart, pie, polarareaChart, radarChart, radialbarChart } from './radial';
 import { bulletChart, heatmapChart, packedbubbleChart, pictogramChart, scatterChart, sparkline, treemapChart, treemapGroups, waffleChart, wordcloudChart } from './extras';
@@ -316,7 +316,7 @@ export const Charts = component('charts', {
     onlegendclick: Function, // (key, visible) when a legend entry is toggled
     ondrilldown: Function,   // (key, depth) after descending into a drilldown level
     ondrillup: Function,     // (depth) after climbing back up via the breadcrumb
-}, (props, { state, computed }) => {
+}, (props, { state, computed, onMount, onUnmount }) => {
     /* ----- drilldown: a stack of sub-chart frames the user has drilled into ---- */
     interface DrillFrame { label: string; def: Partial<ChartOptions>; }
     const drillPath = state<DrillFrame[]>([]);
@@ -478,6 +478,43 @@ export const Charts = component('charts', {
     const heatHover = state<{ r: number; c: number } | null>(null);
     /** arc diagram plot aspect (W/H), measured once when the plot attaches */
     const arcAspect = state<number | null>(null);
+    /** live container size and computed font for text-measured layout */
+    const metrics = state<ChartMetrics | null>(null);
+    let resizeObserver: ResizeObserver | null = null;
+    const syncMetrics = (el: HTMLElement): void => {
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        if (w <= 0 && h <= 0) return;
+        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+        const fs = cs ? parseFloat(cs.fontSize) : NaN;
+        const fontSize = Number.isFinite(fs) && fs > 0 ? fs : 16;
+        const fontFamily = (cs && cs.fontFamily) || DEFAULT_CHART_FONT;
+        const plot = el.querySelector('.lm-chart-plot') as HTMLElement | null;
+        const harea = el.querySelector('.lm-chart-harea') as HTMLElement | null;
+        const plotW = harea && harea.clientWidth > 0 ? harea.clientWidth
+            : plot && plot.clientWidth > 0 ? plot.clientWidth : w;
+        const plotH = plot && plot.clientHeight > 0 ? plot.clientHeight : h;
+        const prev = metrics.peek();
+        if (prev
+            && Math.abs(prev.w - w) <= 1 && Math.abs(prev.h - h) <= 1
+            && Math.abs(prev.plotW - plotW) <= 1 && Math.abs(prev.plotH - plotH) <= 1
+            && Math.abs(prev.fontSize - fontSize) <= 0.1 && prev.fontFamily === fontFamily) {
+            return;
+        }
+        metrics.value = { w, h, plotW, plotH, fontSize, fontFamily };
+    };
+    onMount((node) => {
+        const el = node as HTMLElement;
+        syncMetrics(el);
+        if (typeof ResizeObserver !== 'undefined') {
+            resizeObserver = new ResizeObserver(() => syncMetrics(el));
+            resizeObserver.observe(el);
+        }
+    });
+    onUnmount(() => {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+    });
     // keyboard navigation: the active column index (cartesian plots), or null
     const kb = state<number | null>(null);
     // navigator strip drag: which edge/body is being dragged + the window at grab
@@ -607,7 +644,7 @@ export const Charts = component('charts', {
     /* ----- the render context: what the renderer files need from here ----- */
     const ctx: RenderCtx = {
         fmt, showTip, hideTip, isHidden, fire,
-        hover, hoverCol, kb, zoomRange, zsel, navDrag, heatHover, arcAspect,
+        hover, hoverCol, kb, zoomRange, zsel, navDrag, heatHover, arcAspect, metrics,
         zoom: () => props.zoom.value === true,
         navigator: () => props.navigator.value === true,
         xformat: () => props.xformat.value as ((x: number) => unknown) | undefined,
@@ -827,6 +864,7 @@ export const Charts = component('charts', {
     };
     return html`<div class="lm-chart" data-type="${() => model.value.type}"
         data-spark="${() => (props.sparkline.value ? 'true' : false)}"
+        data-noheader="${() => (!props.sparkline.value && !((model.value.title || model.value.subtitle) && model.value.titleposition !== 'bottom') ? 'true' : false)}"
         role="figure" aria-label="${() => describeChart(model.value)}"
         data-animate="${() => (props.animate.value === false ? false : 'true')}"
         data-xcatgrid="${() => (grid.value.xcat ? 'true' : false)}"

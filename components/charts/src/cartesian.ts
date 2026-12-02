@@ -5,13 +5,53 @@
  * boxplot, arearange/columnrange/dumbbell, lollipop.
  */
 import { css, html, type View } from 'lemonadejs';
-import { PALETTES, fillVar, fontPx, isStrokeMarker, markerStroke, outline, showLabels, type Model, type NormKind, type NormPoint, type NormSeries, type RenderCtx } from './model';
-import { fixedScale, lerpColor, niceExtent, niceScale, parseX, polyPath, smoothPath, stepPath, timeTicks } from './helpers';
+import { PALETTES, axisFontSpec, fillVar, fontPx, isStrokeMarker, markerStroke, outline, showLabels, type Model, type NormKind, type NormPoint, type NormSeries, type RenderCtx } from './model';
+import { DEFAULT_CHART_FONT, fixedScale, lerpColor, measureMaxWidth, niceExtent, niceScale, parseX, polyPath, smoothPath, stepPath, timeTicks } from './helpers';
 import { fit } from './trend';
 
-/** Hidden y tick labels: shrink the left gutter to the right-hand spacing. */
-export const yGutter = (m: Model): string | false =>
-    m.ylabels ? false : css({ '--lm-chart-gutter': 'var(--lm-chart-pad-r)' });
+const DEFAULT_LEFT_GUTTER = 44;
+const DEFAULT_RIGHT_GUTTER = 40;
+const TICK_PAD = 12;
+
+/** Compute measured value-axis gutter overrides (--lm-chart-gutter / -r).
+ *  Leaves the default 44px/40px CSS tokens untouched when ticks already fit. */
+export const gutterVars = (
+    m: Model,
+    ctx: RenderCtx,
+    leftShown: boolean,
+    leftLabels: string[],
+    rightShown = false,
+    rightLabels: string[] = [],
+): Record<string, string> => {
+    const vars: Record<string, string> = {};
+    const box = ctx.metrics.value;
+    const rootSize = box ? box.fontSize : 16;
+    const rootFamily = box ? box.fontFamily : DEFAULT_CHART_FONT;
+    if (!leftShown) {
+        vars['--lm-chart-gutter'] = 'var(--lm-chart-pad-r)';
+    } else if (leftLabels.length) {
+        const spec = axisFontSpec(m.fonts, 'ylabels', rootSize, rootFamily);
+        const needed = Math.ceil(measureMaxWidth(leftLabels, spec.font, spec.px)) + TICK_PAD;
+        if (needed > DEFAULT_LEFT_GUTTER || fontPx(m.fonts, 'ylabels', 0) > 0) {
+            vars['--lm-chart-gutter'] = Math.max(DEFAULT_LEFT_GUTTER, needed) + 'px';
+        }
+    }
+    if (rightShown && rightLabels.length) {
+        const spec = axisFontSpec(m.fonts, 'y2labels', rootSize, rootFamily, 'ylabels');
+        const needed = Math.ceil(measureMaxWidth(rightLabels, spec.font, spec.px)) + TICK_PAD;
+        if (needed > DEFAULT_RIGHT_GUTTER || fontPx(m.fonts, 'y2labels', 0) > 0) {
+            vars['--lm-chart-gutter-r'] = Math.max(DEFAULT_RIGHT_GUTTER, needed) + 'px';
+        }
+    }
+    return vars;
+};
+
+/** Value-axis left gutter style: collapses when ylabels are hidden, else widens
+ *  from measured tick text when ticks exceed the 44px default. */
+export const yGutter = (m: Model, ctx: RenderCtx, leftLabels: string[] = []): string | false => {
+    const vars = gutterVars(m, ctx, m.ylabels, leftLabels);
+    return Object.keys(vars).length ? css(vars) : false;
+};
 
 /** A value label pinned above one point, placed in % like the markers
  *  (line/area/stacked area/scatter; independent of the markers). */
@@ -845,24 +885,22 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         </div>`;
     }
 
-    // a custom y-label size widens the left gutter to fit the longest tick
+    // size left and right value-axis gutters from measured tick text
     // (no left axis when every series is on the right: its gutter collapses)
     const leftLabels = m.ylabels && !rightOnly;
-    const valPx = fontPx(m.fonts, 'ylabels', 0);
-    const gutter = valPx > 0 && leftLabels
-        ? Math.max(44, Math.ceil(Math.max(...ticks.map((t) => (primary.percent ? Math.round(t) + '%' : fmt(t)).length)) * 0.6 * valPx) + 12)
-        : 0;
-    return html`<div class="lm-chart-plotblock" style="${gutter ? css({ '--lm-chart-gutter': gutter + 'px' })
-        : leftLabels ? false : css({ '--lm-chart-gutter': 'var(--lm-chart-pad-r)' })}">
+    const fmtTick = (t: number, sc: Scale): string => (sc.percent ? Math.round(t) + '%' : fmt(t));
+    const leftTickLabels = leftLabels ? ticks.map((t) => fmtTick(t, primary)) : [];
+    const rightTickLabels = rightScale && rightGap ? rightScale.ticks.map((t) => fmtTick(t, rightScale)) : [];
+    const gVars = gutterVars(m, ctx, leftLabels, leftTickLabels, rightGap, rightTickLabels);
+    return html`<div class="lm-chart-plotblock" style="${Object.keys(gVars).length ? css(gVars) : false}">
         <div class="lm-chart-area">
             ${m.ytitle && !rightOnly ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
             <div class="lm-chart-plotcol">
                 <div class="lm-chart-plot" data-right="${rightGap ? 'true' : false}">
-                    <div class="lm-chart-grid" data-off="${m.gridlines ? false : 'true'}"
-                        style="${rightGap ? css({ right: 40 }) : false}">${ticks.map(
+                    <div class="lm-chart-grid" data-off="${m.gridlines ? false : 'true'}">${ticks.map(
                         (t) => html`<div class="lm-chart-gridline"
                             data-zero="${Math.abs(t - baseV) < 1e-9 ? 'true' : false}">${
-                            leftLabels ? html`<span class="lm-chart-tick">${primary.percent ? Math.round(t) + '%' : fmt(t)}</span>` : false
+                            leftLabels ? html`<span class="lm-chart-tick">${fmtTick(t, primary)}</span>` : false
                         }</div>`,
                     )}</div>
                     ${refBands}${xGrid}
@@ -963,7 +1001,7 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
             left: ((((m.xreverse ? n - 2 - i : i) + 0.74) / n) * 100).toFixed(2) + '%',
             width: ((0.52 / n) * 100).toFixed(2) + '%',
         })}"></div>`);
-    return html`<div class="lm-chart-plotblock" style="${yGutter(m)}">
+    return html`<div class="lm-chart-plotblock" style="${yGutter(m, ctx, sc.ticks.map((t) => ctx.fmt(t)))}">
         <div class="lm-chart-area">
             ${m.ytitle ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
             <div class="lm-chart-plotcol">
@@ -988,7 +1026,7 @@ const cartesianFrame = (m: Model, ticksDesc: number[], n: number, colMark: (i: n
     const labelStep = Math.ceil(n / 18) || 1;
     const cats = Array.from({ length: n }, (_, i) =>
         html`<div class="lm-chart-cat"><span class="lm-chart-cat-label">${i % labelStep === 0 && m.categories[i] != null ? m.categories[i] : ''}</span></div>`);
-    return html`<div class="lm-chart-plotblock" style="${yGutter(m)}">
+    return html`<div class="lm-chart-plotblock" style="${yGutter(m, ctx, ticksDesc.map((t) => ctx.fmt(t)))}">
         <div class="lm-chart-area">
             ${m.ytitle ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
             <div class="lm-chart-plotcol">

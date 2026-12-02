@@ -451,6 +451,51 @@ export const fontPx = (fonts: ChartFonts | null | undefined, key: ChartFontKey, 
     return n > 0 ? n : fallback;
 };
 
+/** Resolve an element's effective CSS font shorthand and pixel size for canvas
+ *  text measurement, honouring per-axis font overrides and the chart's live
+ *  computed root font. */
+export const axisFontSpec = (
+    fonts: ChartFonts | null | undefined,
+    key: ChartFontKey | null,
+    rootSize: number,
+    rootFamily: string,
+    fallbackKey?: ChartFontKey,
+    defaultScale = 0.8,
+    defaultBold = false,
+): { font: string; px: number } => {
+    const f = key && fonts ? fonts[key] : undefined;
+    const fb = fallbackKey && fonts ? fonts[fallbackKey] : undefined;
+    const rawSize = f && f.size != null ? f.size : fb && fb.size != null ? fb.size : null;
+    let px = rootSize * defaultScale;
+    if (rawSize != null) {
+        if (typeof rawSize === 'number' && rawSize > 0) {
+            px = rawSize;
+        } else {
+            const s = String(rawSize).trim();
+            const m = s.match(/^([\d.]+)\s*(px|em|rem)?$/i);
+            if (m) {
+                const n = parseFloat(m[1]);
+                const u = m[2] ? m[2].toLowerCase() : '';
+                if (n > 0) px = (u === 'em' || u === 'rem') ? n * rootSize : n;
+            }
+        }
+    }
+    const family = (f && f.family) || (fb && fb.family) || rootFamily;
+    const bold = f && f.bold != null ? f.bold : fb && fb.bold != null ? fb.bold : defaultBold;
+    const italic = f && f.italic != null ? f.italic : fb && fb.italic != null ? fb.italic : false;
+    return { font: `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${px}px ${family}`, px };
+};
+
+/** Live container and computed-font metrics measured from the mounted chart root. */
+export interface ChartMetrics {
+    w: number;
+    h: number;
+    plotW: number;
+    plotH: number;
+    fontSize: number;
+    fontFamily: string;
+}
+
 /** A reference line drawn across the plot at a value on the y-axis. */
 export interface PlotLine {
     value: number;
@@ -948,6 +993,8 @@ export interface RenderCtx {
      *  lets arcs be true pixel semicircles like Highcharts; NOT a resize
      *  observer, resizing keeps the usual stretched-svg behavior */
     arcAspect: State<number | null>;
+    /** measured chart container dimensions and computed root font (null in jsdom without layout) */
+    metrics: State<ChartMetrics | null>;
     /** live prop reads (called at render time so bindings subscribe) */
     zoom: () => boolean;
     navigator: () => boolean;
