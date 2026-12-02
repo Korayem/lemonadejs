@@ -479,11 +479,15 @@
 }
 
 /* combo bar value label drawn over a crossing line with surface backing */
-.lm-chart-barslot .lm-chart-value[data-backed='true'] {
+.lm-chart-barslot .lm-chart-bar:not([data-orient='h']) .lm-chart-value[data-backed='true'] {
     left: 50%;
     right: auto;
     transform: translateX(-50%);
     white-space: nowrap;
+}
+
+.lm-chart-value[data-backed='true'],
+.lm-chart-point-label[data-backed='true'] {
     z-index: 2;
     background: var(--lm-chart-surface);
     padding: 0 3px;

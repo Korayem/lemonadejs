@@ -3247,11 +3247,15 @@ describe('components/charts — series options, trendlines and axes', () => {
             expect(barVals.every((v) => !styleN(v).includes('margin-bottom') && !styleN(v).includes('margin-top'))).toBe(true);
             expect(barVals.length).toBeGreaterThanOrEqual(4);
             expect(barVals.length).toBeLessThan(12);
-            const lineVals = h.queryAll('.lm-chart-point-label').map((v) => v.textContent);
-            expect(lineVals).not.toContain('150');
-            expect(lineVals).not.toContain('60');
-            expect(lineVals).not.toContain('44');
-            expect(lineVals.length).toBeGreaterThanOrEqual(4);
+            // Under corrected rule 2, line labels over another bar's body stay
+            // visible with surface backing rather than being hidden (review of #14).
+            const lineEls = h.queryAll('.lm-chart-point-label');
+            const lineVals = lineEls.map((v) => v.textContent);
+            expect(lineVals).toContain('150');
+            expect(lineVals).toContain('60');
+            expect(lineVals).toContain('44');
+            expect(lineEls.find((v) => v.textContent === '150')?.getAttribute('data-backed')).toBe('true');
+            expect(lineVals.length).toBe(12);
         } finally {
             spy.mockRestore();
             if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
@@ -3287,6 +3291,9 @@ describe('components/charts — series options, trendlines and axes', () => {
             expect(hVals.length).toBeLessThan(26);
             h.unmount();
 
+            // Under corrected rule 2, vertical grouped labels that only cross a
+            // taller neighbour bar's body stay visible with surface backing (review of #15).
+            Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 640 });
             h = t(Chart, {
                 type: 'bar', height: 260, labels: true, compact: false, thousands: true,
                 categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
@@ -3297,9 +3304,11 @@ describe('components/charts — series options, trendlines and axes', () => {
                 ],
             });
             const vVals = h.queryAll('.lm-chart-bar .lm-chart-value');
-            expect(vVals.length).toBeGreaterThanOrEqual(5);
-            expect(vVals.length).toBeLessThan(21);
+            expect(vVals.length).toBe(21);
+            expect(vVals.some((v) => v.getAttribute('data-backed') === 'true')).toBe(true);
             h.unmount();
+
+            Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
 
             h = t(Chart, {
                 type: 'stackedbar', height: 240, labels: true, compact: false, thousands: true,

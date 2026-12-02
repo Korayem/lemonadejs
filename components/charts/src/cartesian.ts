@@ -239,7 +239,7 @@ const buildCatAxis = (
         style="${xaxisStyle}">${cats}</div>`;
 };
 
-interface ObsBar extends ObsBox { col: number; slot: number; }
+interface ObsBar extends ObsBox { col: number; slot: number; neg: boolean; color: string; }
 interface ObsSeg { x0: number; y0: number; x1: number; y1: number; pad: number; }
 export interface LabelScene {
     horizontal: boolean;
@@ -251,6 +251,17 @@ export interface LabelScene {
     valFont: string;
     valPx: number;
 }
+
+/** Thin box along a bar's value-showing edge (top/bottom for vertical, right/left for horizontal). */
+const barEnd = (bar: ObsBar, horizontal: boolean): ObsBox => (
+    horizontal
+        ? (bar.neg ? { l: bar.l - 1.5, t: bar.t, r: bar.l + 1.5, b: bar.b } : { l: bar.r - 1.5, t: bar.t, r: bar.r + 1.5, b: bar.b })
+        : (bar.neg ? { l: bar.l, t: bar.b - 1.5, r: bar.r, b: bar.b + 1.5 } : { l: bar.l, t: bar.t - 1.5, r: bar.r, b: bar.t + 1.5 })
+);
+
+/** True when `box` lies over another bar's dark body (needing surface backing for readable contrast). */
+const hitsDarkBody = (scene: LabelScene, box: ObsBox, col: number, slot: number): boolean =>
+    scene.bars.some((bar) => (bar.col !== col || bar.slot !== slot) && boxHits(box, bar, 0) && textOn(bar.color) === '#ffffff');
 
 /** Liang-Barsky test: does segment (x0,y0)-(x1,y1) intersect box expanded by `pad`? */
 const segHitsBox = (s: ObsSeg, b: ObsBox): boolean => {
@@ -281,7 +292,7 @@ const hitsScene = (
     ownMarker?: ObsBox | null,
 ): boolean => {
     for (const bar of scene.bars) {
-        if ((bar.col !== col || bar.slot !== slot) && boxHits(box, bar, 1)) return true;
+        if ((bar.col !== col || bar.slot !== slot) && boxHits(box, barEnd(bar, scene.horizontal), 0)) return true;
     }
     for (const lbl of scene.placedLabels) if (boxHits(box, lbl, 1.5)) return true;
     for (const b of scene.boxes) if (b !== ownMarker && boxHits(box, b)) return true;
@@ -323,7 +334,9 @@ const placeBarLabel = (
     if (scene.horizontal) {
         const yT = (bar.t + bar.b - lh) / 2;
         const defBox: ObsBox = neg ? { l: bar.l - 4 - lw, t: yT, r: bar.l - 4, b: yT + lh } : { l: bar.r + 4, t: yT, r: bar.r + 4 + lw, b: yT + lh };
-        if (tryPut(defBox, true)) return null;
+        const darkBody = hitsDarkBody(scene, defBox, bar.col, bar.slot);
+        const effBox: ObsBox = darkBody ? { l: defBox.l - 3, t: defBox.t, r: defBox.r + 3, b: defBox.b } : defBox;
+        if (tryPut(effBox, true)) return darkBody ? { hidden: false, inside: false, backed: true, reloc: false, style: {} } : null;
         if (bh >= lh + 2 && bw >= lw + 10) {
             const inBox: ObsBox = neg ? { l: bar.l + 5, t: yT, r: bar.l + 5 + lw, b: yT + lh } : { l: bar.r - 5 - lw, t: yT, r: bar.r - 5, b: yT + lh };
             if (tryPut(inBox, true)) return { hidden: false, inside: true, backed: false, reloc: false, style: { color: textOn(barColor) } };
@@ -336,7 +349,11 @@ const placeBarLabel = (
     const ew = wraps ? Math.min(lw, bw + 24) : lw;
     const eh = wraps ? lh * 2 : lh;
     const defT = neg ? bar.b + 3 : bar.t - 3 - eh;
-    if (tryPut({ l: cx - ew / 2, t: defT, r: cx + ew / 2, b: defT + eh }, true)) {
+    const defBox: ObsBox = { l: cx - ew / 2, t: defT, r: cx + ew / 2, b: defT + eh };
+    const darkBody = hitsDarkBody(scene, defBox, bar.col, bar.slot);
+    const effBox: ObsBox = darkBody ? { l: cx - lw / 2 - 3, t: defT, r: cx + lw / 2 + 3, b: defT + lh } : defBox;
+    if (tryPut(effBox, true)) {
+        if (darkBody) return { hidden: false, inside: false, backed: true, reloc: false, style: {} };
         return !wraps && lw > bw + 20 ? { hidden: false, inside: false, backed: false, reloc: true, style: {} } : null;
     }
     if (bh >= lh + 6 && lw + 4 <= bw) {
@@ -349,34 +366,40 @@ const placeBarLabel = (
         }
     }
     const bT = neg ? bar.b + 3 : bar.t - 3 - lh;
-    if (scene.segs.length && tryPut({ l: cx - lw / 2, t: bT, r: cx + lw / 2, b: bT + lh }, false)) {
+    if (scene.segs.length && tryPut({ l: cx - lw / 2 - 3, t: bT, r: cx + lw / 2 + 3, b: bT + lh }, false)) {
         return { hidden: false, inside: false, backed: true, reloc: false, style: {} };
     }
     return { hidden: true, inside: false, backed: false, reloc: false, style: {} };
 };
 
 /** Place a point value label attached directly above or below its point (line,
- *  area, stackedarea, scatter). Hides when neither attached spot is clear. */
+ *  area, stackedarea, scatter). Adds surface backing over dark bar bodies and
+ *  hides when neither attached spot is clear of labels, markers, or bar ends. */
 export const placePointLabel = (
     scene: LabelScene,
     px: number,
     py: number,
     text: string,
     ownMarker?: ObsBox | null,
-): 'above' | 'below' | null => {
+): { pos: 'above' | 'below'; backed: boolean } | null => {
     const lw = measureTextWidth(text, scene.valFont, scene.valPx);
     const lh = Math.ceil(scene.valPx * 1.25);
-    const trySide = (t: number): boolean => {
+    const trySide = (t: number): { backed: boolean } | null => {
         const b: ObsBox = { l: px - lw / 2, t, r: px + lw / 2, b: t + lh };
-        return !hitsScene(scene, b, -1, -1, false, ownMarker) && tryPlaceBox(scene.placedLabels, b, scene.bounds, 1.5);
+        const backed = hitsDarkBody(scene, b, -1, -1);
+        const eff: ObsBox = backed ? { l: b.l - 3, t: b.t, r: b.r + 3, b: b.b } : b;
+        return !hitsScene(scene, eff, -1, -1, false, ownMarker) && tryPlaceBox(scene.placedLabels, eff, scene.bounds, 1.5) ? { backed } : null;
     };
-    return trySide(py - 7 - lh) ? 'above' : trySide(py + 7) ? 'below' : null;
+    const above = trySide(py - 7 - lh);
+    if (above) return { pos: 'above', backed: above.backed };
+    const below = trySide(py + 7);
+    return below ? { pos: 'below', backed: below.backed } : null;
 };
 
 /** A value label pinned above (or below) one point, placed in % like the markers
  *  (line/area/stacked area/scatter; independent of the markers). */
-export const pointLabel = (x: number, y: number, text: string, dim: string | false, below = false): View =>
-    html`<span class="lm-chart-point-label" data-dim="${dim}" data-below="${below ? 'true' : false}"
+export const pointLabel = (x: number, y: number, text: string, dim: string | false, below = false, backed = false): View =>
+    html`<span class="lm-chart-point-label" data-dim="${dim}" data-below="${below ? 'true' : false}" data-backed="${backed ? 'true' : false}"
         style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
 
 /** The line of a series: `bordercolor` when set (as on bars, the outline
@@ -803,18 +826,19 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         for (let j = 0; j < n; j++) {
             const vi = m.yreverse ? n - 1 - j : j;
             groups.forEach((grp, slot) => {
-                for (const { s, bottom, len } of barSpans(j, grp)) {
+                for (const { s, pt, sc, bottom, len } of barSpans(j, grp)) {
+                    const neg = (pt.value < sc.baseV) !== sc.rev;
                     let rect: ObsBar;
                     if (horizontal) {
                         const t = stacked || mirror
                             ? vi * rowH + rowH * ((1 - hFrac) / 2)
                             : vi * rowH + slot * barslotH + barslotH * ((1 - hFrac) / 2);
-                        rect = { col: j, slot, l: (bottom / 100) * plotW, r: ((bottom + len) / 100) * plotW, t, b: t + barH };
+                        rect = { col: j, slot, neg, color: s.color, l: (bottom / 100) * plotW, r: ((bottom + len) / 100) * plotW, t, b: t + barH };
                     } else {
                         const cx = stacked && !dualStackedBars
                             ? (j + 0.5) * slotW
                             : j * slotW + 0.2 * slotW + slot * (barslotW + 3) + barslotW / 2;
-                        rect = { col: j, slot, l: cx - barW / 2, r: cx + barW / 2, t: (1 - (bottom + len) / 100) * plotH, b: (1 - bottom / 100) * plotH };
+                        rect = { col: j, slot, neg, color: s.color, l: cx - barW / 2, r: cx + barW / 2, t: (1 - (bottom + len) / 100) * plotH, b: (1 - bottom / 100) * plotH };
                     }
                     barRects.push(rect);
                     barRectMap.set(`${j}:${sIndex(s)}`, rect);
@@ -1065,8 +1089,8 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                         const [x, y] = topPts[i];
                         const text = percent ? Math.round((p.value / (colTotal(i) || 1)) * 100) + '%' : fmt(p.value);
                         if (labelScene && saW > 0) {
-                            const pos = placePointLabel(labelScene, (x / 100) * saW, (y / 100) * plotH, text);
-                            if (pos) markers.push(pointLabel(x, y, text, dim, pos === 'below'));
+                            const res = placePointLabel(labelScene, (x / 100) * saW, (y / 100) * plotH, text);
+                            if (res) markers.push(pointLabel(x, y, text, dim, res.pos === 'below', res.backed));
                         } else markers.push(pointLabel(x, y, text, dim));
                     }
                 }
@@ -1145,8 +1169,8 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                     const [x, y] = xy(i, p.value);
                     const text = fmt(p.value);
                     if (labelScene && lW > 0) {
-                        const pos = placePointLabel(labelScene, (x / 100) * lW, (y / 100) * plotH, text, markerBoxMap.get(`${sIndex(s)}:${i}`));
-                        if (pos) markers.push(pointLabel(x, y, text, dim, pos === 'below'));
+                        const res = placePointLabel(labelScene, (x / 100) * lW, (y / 100) * plotH, text, markerBoxMap.get(`${sIndex(s)}:${i}`));
+                        if (res) markers.push(pointLabel(x, y, text, dim, res.pos === 'below', res.backed));
                     } else markers.push(pointLabel(x, y, text, dim));
                 }
             }
@@ -1560,7 +1584,8 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
         return {
             horizontal: false, segs: [], boxes: [], placedLabels: [],
             bars: shown.map((s, i) => ({
-                col: i, slot: 0, l: (i + 0.5) * slotW - barW / 2, r: (i + 0.5) * slotW + barW / 2,
+                col: i, slot: 0, neg: !s.total && s.delta < 0, color: colorOf(s),
+                l: (i + 0.5) * slotW - barW / 2, r: (i + 0.5) * slotW + barW / 2,
                 t: (1 - frac(Math.max(s.base, s.top))) * wfBox.plotH, b: (1 - frac(Math.min(s.base, s.top))) * wfBox.plotH,
             })),
             bounds: { l: -(wfGutters.left - 2), r: wfPlotW + wfGutters.right - 2, t: -topClr + 2, b: wfBox.plotH },
@@ -1582,6 +1607,7 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
                     onmouseleave="${ctx.hideTip}">${
                     m.labels && !(placed && placed.hidden) ? html`<span class="lm-chart-value"
                         data-inside="${placed && placed.inside ? 'true' : false}"
+                        data-backed="${placed && placed.backed ? 'true' : false}"
                         data-reloc="${placed && placed.reloc ? 'true' : false}"
                         style="${placed && Object.keys(placed.style).length ? css(placed.style) : false}">${text}</span>` : false
                 }</div></div>

@@ -234,8 +234,8 @@ export const scatterChart = (m: Model, ctx: RenderCtx): View => {
             const text = ctx.fmt(entry.p.value);
             const dim = ctx.hover.value && ctx.hover.value !== entry.s.name ? 'true' : false;
             if (scScene) {
-                const pos = placePointLabel(scScene, (lx / 100) * xAvail, (ly / 100) * plotH, text, mkMap.get(entry));
-                if (pos) out.push(pointLabel(lx, ly, text, dim, pos === 'below'));
+                const res = placePointLabel(scScene, (lx / 100) * xAvail, (ly / 100) * plotH, text, mkMap.get(entry));
+                if (res) out.push(pointLabel(lx, ly, text, dim, res.pos === 'below', res.backed));
             } else out.push(pointLabel(lx, ly, text, dim));
         }
         return out;
