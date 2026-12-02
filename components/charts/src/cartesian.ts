@@ -116,16 +116,17 @@ const layoutCategoryAxis = (
 
     if (colsW <= 0) {
         const step = Math.ceil(n / 18) || 1;
-        const angle = explicitAngle != null ? explicitAngle : (n > 8 ? 35 : 0);
+        const angle = explicitAngle != null ? Math.abs(explicitAngle) : (n > 8 ? 35 : 0);
         const xK = px / 12.8;
         const estW = Math.min(maxW + 6, 130 * xK);
-        const minHeight = angle !== 0 ? Math.ceil(estW * Math.sin((Math.abs(angle) * Math.PI) / 180)) + 12 : 0;
+        const minHeight = angle !== 0 ? Math.ceil(estW * Math.sin((angle * Math.PI) / 180)) + 12 : 0;
         return { mode: angle !== 0 ? 'rotate' : 'flat', angle, step, minHeight, leftOverhang: 0, rightOverhang: 0 };
     }
 
     const slotW = colsW / n;
-    const rotated = (angle: number, step: number): CatLayout => {
-        const rad = (Math.abs(angle) * Math.PI) / 180;
+    const rotated = (rawAngle: number, step: number): CatLayout => {
+        const angle = Math.abs(rawAngle);
+        const rad = (angle * Math.PI) / 180;
         const sinA = Math.sin(rad);
         const cosA = Math.cos(rad);
         let shownMaxW = 0;
@@ -135,13 +136,8 @@ const layoutCategoryAxis = (
             const w = widths[i];
             if (w > shownMaxW) shownMaxW = w;
             const anchorX = (i + 0.5) * slotW;
-            if (angle > 0) {
-                leftOverhang = Math.max(leftOverhang, Math.ceil(w * cosA - anchorX) + 4);
-                rightOverhang = Math.max(rightOverhang, Math.ceil(anchorX + lineH * sinA - colsW) + 4);
-            } else {
-                leftOverhang = Math.max(leftOverhang, Math.ceil(lineH * sinA - anchorX) + 4);
-                rightOverhang = Math.max(rightOverhang, Math.ceil(anchorX + w * cosA - colsW) + 4);
-            }
+            leftOverhang = Math.max(leftOverhang, Math.ceil(w * cosA - anchorX) + 4);
+            rightOverhang = Math.max(rightOverhang, Math.ceil(anchorX + lineH * sinA - colsW) + 4);
         }
         const minHeight = Math.ceil(shownMaxW * sinA + lineH * cosA) + 8;
         return { mode: 'rotate', angle, step, minHeight, leftOverhang, rightOverhang };

@@ -2881,4 +2881,39 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('negative labelrotation hangs labels below the x-axis identically to positive (#11)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 240 });
+        try {
+            const cfg = {
+                type: 'bar' as const,
+                categories: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+                series: [{ name: 'Orders', data: [10, 20, 15, 25, 18, 30, 22] }],
+            };
+            h = t(Chart, { ...cfg, labelrotation: 45 });
+            const posAxisStyle = styleN(h.query('.lm-chart-xaxis')!);
+            const posPlotStyle = styleN(h.query('.lm-chart-plotblock')!);
+            h.unmount();
+
+            h = t(Chart, { ...cfg, labelrotation: -45 });
+            const negAxisStyle = styleN(h.query('.lm-chart-xaxis')!);
+            const negPlotStyle = styleN(h.query('.lm-chart-plotblock')!);
+            expect(negAxisStyle).toContain('--lm-cat-angle:-45deg');
+            expect(negAxisStyle).toBe(posAxisStyle);
+            expect(negPlotStyle).toBe(posPlotStyle);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });
