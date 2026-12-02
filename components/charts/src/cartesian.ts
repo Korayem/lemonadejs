@@ -129,14 +129,21 @@ const layoutCategoryAxis = (
         const sinA = Math.sin(rad);
         const cosA = Math.cos(rad);
         let shownMaxW = 0;
-        for (let i = 0; i < n; i += step) if (widths[i] > shownMaxW) shownMaxW = widths[i];
+        let leftOverhang = 0;
+        let rightOverhang = 0;
+        for (let i = 0; i < n; i += step) {
+            const w = widths[i];
+            if (w > shownMaxW) shownMaxW = w;
+            const anchorX = (i + 0.5) * slotW;
+            if (angle > 0) {
+                leftOverhang = Math.max(leftOverhang, Math.ceil(w * cosA - anchorX) + 4);
+                rightOverhang = Math.max(rightOverhang, Math.ceil(anchorX + lineH * sinA - colsW) + 4);
+            } else {
+                leftOverhang = Math.max(leftOverhang, Math.ceil(lineH * sinA - anchorX) + 4);
+                rightOverhang = Math.max(rightOverhang, Math.ceil(anchorX + w * cosA - colsW) + 4);
+            }
+        }
         const minHeight = Math.ceil(shownMaxW * sinA + lineH * cosA) + 8;
-        const leftOverhang = angle > 0
-            ? Math.max(0, Math.ceil(widths[0] * cosA - slotW / 2) + 4)
-            : 0;
-        const rightOverhang = angle > 0
-            ? Math.max(0, Math.ceil(lineH * sinA - slotW / 2) + 4)
-            : Math.max(0, Math.ceil(widths[n - 1] * cosA - slotW / 2) + 4);
         return { mode: 'rotate', angle, step, minHeight, leftOverhang, rightOverhang };
     };
 

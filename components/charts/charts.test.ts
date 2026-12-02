@@ -2850,4 +2850,35 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('rotated category overhang checks every shown label, not just the first (#6)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 240 });
+        try {
+            // Short first label ('Q1', 14px) followed by a very long second label (25 chars * 7 = 175px)
+            // With 7 columns in ~336px, slotW ~48px -> anchorX[1] ~72px; rotated 35deg left extent is
+            // 175 * cos(35deg) - 72 = ~71px (+4 = 76px) which exceeds the 44px default gutter.
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Q1', 'Very Long Category Label!', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7'],
+                series: [{ name: 'Count', data: [10, 20, 15, 25, 18, 30, 22] }],
+            });
+            const pb = h.query('.lm-chart-plotblock')!;
+            const m = styleN(pb).match(/--lm-chart-gutter:(\d+)px/);
+            expect(m).not.toBeNull();
+            expect(Number(m![1])).toBeGreaterThan(60);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });
