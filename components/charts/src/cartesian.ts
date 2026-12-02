@@ -63,6 +63,8 @@ interface Scale {
     frac: (v: number) => number;
     /** the axis is reversed (frac and ticks already carry it) */
     rev: boolean;
+    /** true when ticks represent 0..100% shares */
+    percent: boolean;
 }
 
 export const bars = (mFull: Model, ctx0: RenderCtx): View => {
@@ -282,17 +284,14 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         // a reversed axis grows downwards: the fraction flips, the ticks too
         const frac = rev ? (v: number): number => 1 - up(v) : up;
         if (rev) ticks = [...ticks].reverse();
-        return { lo, hi, range, baseV, basePct: frac(baseV) * 100, ticks, frac, rev };
+        return { lo, hi, range, baseV, basePct: frac(baseV) * 100, ticks, frac, rev, percent: setPercent };
     };
 
     const primarySet = dualH || (hasRight && !stackedArea) ? vis.filter((s) => s.axis !== 'right') : vis;
-    const secondarySet = vis.filter((s) => s.axis === 'right');
     const primary = buildScale(primarySet, true, null, valueReverse);
     const secondary = hasRight || dualH
-        ? buildScale(secondarySet, false, primary.ticks.length - 1, horizontal ? m.x2reverse : m.y2reverse)
+        ? buildScale(vis.filter((s) => s.axis === 'right'), false, primary.ticks.length - 1, horizontal ? m.x2reverse : m.y2reverse)
         : null;
-    const primaryPct = percent && (stackedArea || primarySet.some((s) => s.type === 'bar'));
-    const rightPct = percent && (rightOnly ? primaryPct : secondarySet.some((s) => s.type === 'bar'));
     const scaleOf = (s: NormSeries): Scale => (s.axis === 'right' && secondary ? secondary : primary);
     const ticks = primary.ticks;
     const baseV = primary.baseV;
@@ -805,7 +804,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
     const rightScale = rightOnly ? primary : secondary;
     const rightAxis = rightScale && rightGap
         ? html`<div class="lm-chart-grid-right">${rightScale.ticks.map(
-            (t) => html`<div class="lm-chart-gridline-r"><span class="lm-chart-tick-r">${rightPct ? Math.round(t) + '%' : fmt(t)}</span></div>`,
+            (t) => html`<div class="lm-chart-gridline-r"><span class="lm-chart-tick-r">${rightScale.percent ? Math.round(t) + '%' : fmt(t)}</span></div>`,
         )}</div>`
         : false;
 
@@ -818,7 +817,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         // is the x2axis (the axis: 'right' series)
         const valueRow = (sc: Scale, top: boolean): View => html`<div class="lm-chart-xvalues"
             data-top="${top ? 'true' : false}">${[...sc.ticks].reverse().map(
-            (t) => html`<div class="lm-chart-xval"><span>${percent ? Math.round(t) + '%' : fmt(t)}</span></div>`)}</div>`;
+            (t) => html`<div class="lm-chart-xval"><span>${sc.percent ? Math.round(t) + '%' : fmt(t)}</span></div>`)}</div>`;
         // an axis with no visible series is not drawn
         const topScale = topOnly ? primary : dualH ? secondary : null;
         const showBottom = !topOnly;
@@ -851,7 +850,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
     const leftLabels = m.ylabels && !rightOnly;
     const valPx = fontPx(m.fonts, 'ylabels', 0);
     const gutter = valPx > 0 && leftLabels
-        ? Math.max(44, Math.ceil(Math.max(...ticks.map((t) => (primaryPct ? Math.round(t) + '%' : fmt(t)).length)) * 0.6 * valPx) + 12)
+        ? Math.max(44, Math.ceil(Math.max(...ticks.map((t) => (primary.percent ? Math.round(t) + '%' : fmt(t)).length)) * 0.6 * valPx) + 12)
         : 0;
     return html`<div class="lm-chart-plotblock" style="${gutter ? css({ '--lm-chart-gutter': gutter + 'px' })
         : leftLabels ? false : css({ '--lm-chart-gutter': 'var(--lm-chart-pad-r)' })}">
@@ -863,7 +862,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                         style="${rightGap ? css({ right: 40 }) : false}">${ticks.map(
                         (t) => html`<div class="lm-chart-gridline"
                             data-zero="${Math.abs(t - baseV) < 1e-9 ? 'true' : false}">${
-                            leftLabels ? html`<span class="lm-chart-tick">${primaryPct ? Math.round(t) + '%' : fmt(t)}</span>` : false
+                            leftLabels ? html`<span class="lm-chart-tick">${primary.percent ? Math.round(t) + '%' : fmt(t)}</span>` : false
                         }</div>`,
                     )}</div>
                     ${refBands}${xGrid}
