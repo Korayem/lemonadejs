@@ -6,15 +6,23 @@
  */
 import { css, html, type View } from 'lemonadejs';
 import { PALETTES, axisFontSpec, fillVar, fontPx, isStrokeMarker, markerStroke, outline, showLabels, type Model, type NormKind, type NormPoint, type NormSeries, type RenderCtx } from './model';
-import { DEFAULT_CHART_FONT, fixedScale, lerpColor, measureMaxWidth, measureTextWidth, niceExtent, niceScale, parseX, polyPath, smoothPath, stepPath, textOn, thinTickMask, timeTicks } from './helpers';
+import { DEFAULT_CHART_FONT, fixedScale, lerpColor, measureMaxWidth, measureTextWidth, niceExtent, niceScale, parseX, polyPath, smoothControls, smoothPath, stepPath, textOn, thinTickMask, timeTicks } from './helpers';
 import { fit } from './trend';
 
 const DEFAULT_LEFT_GUTTER = 44;
 const DEFAULT_RIGHT_GUTTER = 40;
+const DEFAULT_PAD_R = 10;
 const TICK_PAD = 12;
 
-/** Compute measured value-axis gutter overrides (--lm-chart-gutter / -r).
- *  Leaves the default 44px/40px CSS tokens untouched when ticks already fit. */
+export interface GutterLayout {
+    vars: Record<string, string>;
+    left: number;
+    right: number;
+}
+
+/** Compute measured value-axis gutter overrides (--lm-chart-gutter / -r) and
+ *  return the effective numeric left/right px widths once. Leaves the default
+ *  44px/40px CSS tokens untouched when ticks already fit. */
 export const gutterVars = (
     m: Model,
     ctx: RenderCtx,
@@ -22,35 +30,32 @@ export const gutterVars = (
     leftLabels: string[],
     rightShown = false,
     rightLabels: string[] = [],
-): Record<string, string> => {
+): GutterLayout => {
     const vars: Record<string, string> = {};
     const box = ctx.metrics.value;
     const rootSize = box ? box.fontSize : 16;
     const rootFamily = box ? box.fontFamily : DEFAULT_CHART_FONT;
+    let left = leftShown ? DEFAULT_LEFT_GUTTER : DEFAULT_PAD_R;
+    let right = rightShown ? DEFAULT_RIGHT_GUTTER : DEFAULT_PAD_R;
     if (!leftShown) {
         vars['--lm-chart-gutter'] = 'var(--lm-chart-pad-r)';
     } else if (leftLabels.length) {
         const spec = axisFontSpec(m.fonts, 'ylabels', rootSize, rootFamily);
         const needed = Math.ceil(measureMaxWidth(leftLabels, spec.font, spec.px)) + TICK_PAD;
+        left = Math.max(DEFAULT_LEFT_GUTTER, needed);
         if (needed > DEFAULT_LEFT_GUTTER || fontPx(m.fonts, 'ylabels', 0) > 0) {
-            vars['--lm-chart-gutter'] = Math.max(DEFAULT_LEFT_GUTTER, needed) + 'px';
+            vars['--lm-chart-gutter'] = left + 'px';
         }
     }
     if (rightShown && rightLabels.length) {
         const spec = axisFontSpec(m.fonts, 'y2labels', rootSize, rootFamily, 'ylabels');
         const needed = Math.ceil(measureMaxWidth(rightLabels, spec.font, spec.px)) + TICK_PAD;
+        right = Math.max(DEFAULT_RIGHT_GUTTER, needed);
         if (needed > DEFAULT_RIGHT_GUTTER || fontPx(m.fonts, 'y2labels', 0) > 0) {
-            vars['--lm-chart-gutter-r'] = Math.max(DEFAULT_RIGHT_GUTTER, needed) + 'px';
+            vars['--lm-chart-gutter-r'] = right + 'px';
         }
     }
-    return vars;
-};
-
-/** Value-axis left gutter style: collapses when ylabels are hidden, else widens
- *  from measured tick text when ticks exceed the 44px default. */
-export const yGutter = (m: Model, ctx: RenderCtx, leftLabels: string[] = []): string | false => {
-    const vars = gutterVars(m, ctx, m.ylabels, leftLabels);
-    return Object.keys(vars).length ? css(vars) : false;
+    return { vars, left, right };
 };
 
 interface CatLayout {
@@ -172,23 +177,22 @@ const buildCatAxis = (
     m: Model,
     ctx: RenderCtx,
     labels: string[],
-    gVars: Record<string, string>,
-    leftShown: boolean,
+    gutters: GutterLayout,
     rightShown: boolean,
 ): View => {
     const box = ctx.metrics.value;
     const rootSize = box ? box.fontSize : 16;
     const rootFamily = box ? box.fontFamily : DEFAULT_CHART_FONT;
     const xSpec = axisFontSpec(m.fonts, 'xlabels', rootSize, rootFamily);
-    const leftGutterPx = leftShown ? (parseInt(gVars['--lm-chart-gutter'] || String(DEFAULT_LEFT_GUTTER), 10) || DEFAULT_LEFT_GUTTER) : 10;
-    const rightGutterPx = rightShown ? (parseInt(gVars['--lm-chart-gutter-r'] || String(DEFAULT_RIGHT_GUTTER), 10) || DEFAULT_RIGHT_GUTTER) : 10;
-    const colsW = box && box.plotW > 0 ? Math.max(0, box.plotW - leftGutterPx - rightGutterPx) : 0;
+    const colsW = box && box.plotW > 0 ? Math.max(0, box.plotW - gutters.left - gutters.right) : 0;
     const lay = layoutCategoryAxis(labels, colsW, xSpec.font, xSpec.px, m.labelrotation);
-    if (lay.leftOverhang > leftGutterPx) {
-        gVars['--lm-chart-gutter'] = lay.leftOverhang + 'px';
+    if (lay.leftOverhang > gutters.left) {
+        gutters.left = lay.leftOverhang;
+        gutters.vars['--lm-chart-gutter'] = lay.leftOverhang + 'px';
     }
-    if (!rightShown && lay.rightOverhang > 10) {
-        gVars['--lm-chart-pad-r'] = lay.rightOverhang + 'px';
+    if (!rightShown && lay.rightOverhang > gutters.right) {
+        gutters.right = lay.rightOverhang;
+        gutters.vars['--lm-chart-pad-r'] = lay.rightOverhang + 'px';
     }
     const cats = labels.map((lbl, i) =>
         html`<div class="lm-chart-cat"><span class="lm-chart-cat-label">${i % lay.step === 0 ? lbl : ''}</span></div>`);
@@ -645,15 +649,15 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
     const leftTickLabels = !horizontal && leftLabels ? ticks.filter((_, i) => leftTickMask[i]).map((t) => fmtTick(t, primary)) : [];
     const rightTickLabels = !horizontal && rightScale && rightGap
         ? rightScale.ticks.filter((_, i) => rightTickMask[i]).map((t) => fmtTick(t, rightScale)) : [];
-    const gVars = !horizontal ? gutterVars(m, ctx, leftLabels, leftTickLabels, rightGap, rightTickLabels) : {};
+    const gutters: GutterLayout = !horizontal
+        ? gutterVars(m, ctx, leftLabels, leftTickLabels, rightGap, rightTickLabels)
+        : { vars: {}, left: DEFAULT_PAD_R, right: DEFAULT_PAD_R };
 
     const lineObs: LineObstacles | null = ((): LineObstacles | null => {
         if (horizontal || stacked || !lineSeries.length || !barSeries.length || !box || box.plotW <= 0 || plotH <= 0 || !n) {
             return null;
         }
-        const leftG = leftLabels ? (parseInt(gVars['--lm-chart-gutter'] || String(DEFAULT_LEFT_GUTTER), 10) || DEFAULT_LEFT_GUTTER) : 10;
-        const rightG = rightGap ? (parseInt(gVars['--lm-chart-gutter-r'] || String(DEFAULT_RIGHT_GUTTER), 10) || DEFAULT_RIGHT_GUTTER) : 10;
-        const colsW = Math.max(40, box.plotW - leftG - rightG);
+        const colsW = Math.max(40, box.plotW - gutters.left - gutters.right);
         const valSpec = axisFontSpec(m.fonts, null, rootSize, rootFamily, undefined, 0.7, true);
         const segs: ObsSeg[] = [];
         const boxes: ObsBox[] = [];
@@ -672,23 +676,17 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                     }
                 }
             } else if (ls.smooth && run.length >= 3) {
-                const tension = 0.16;
-                for (let k = 0; k < run.length - 1; k++) {
-                    const p0 = run[k - 1] || run[k];
-                    const p1 = run[k];
-                    const p2 = run[k + 1];
-                    const p3 = run[k + 2] || p2;
-                    const c1x = p1[0] + (p2[0] - p0[0]) * tension;
-                    const c1y = p1[1] + (p2[1] - p0[1]) * tension;
-                    const c2x = p2[0] - (p3[0] - p1[0]) * tension;
-                    const c2y = p2[1] - (p3[1] - p1[1]) * tension;
-                    let prevX = p1[0];
-                    let prevY = p1[1];
+                const ctrls = smoothControls(run);
+                for (let k = 0; k < ctrls.length; k++) {
+                    const [c1x, c1y, c2x, c2y, x2, y2] = ctrls[k];
+                    const [x1, y1] = run[k];
+                    let prevX = x1;
+                    let prevY = y1;
                     for (let s = 1; s <= 4; s++) {
                         const u = s / 4;
                         const omt = 1 - u;
-                        const bx = omt * omt * omt * p1[0] + 3 * omt * omt * u * c1x + 3 * omt * u * u * c2x + u * u * u * p2[0];
-                        const by = omt * omt * omt * p1[1] + 3 * omt * omt * u * c1y + 3 * omt * u * u * c2y + u * u * u * p2[1];
+                        const bx = omt * omt * omt * x1 + 3 * omt * omt * u * c1x + 3 * omt * u * u * c2x + u * u * u * x2;
+                        const by = omt * omt * omt * y1 + 3 * omt * omt * u * c1y + 3 * omt * u * u * c2y + u * u * u * y2;
                         segs.push({ x0: prevX, y0: prevY, x1: bx, y1: by, pad });
                         prevX = bx;
                         prevY = by;
@@ -1320,10 +1318,10 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         </div>`;
     }
 
-    // render category axis (also updates gVars if rotated labels overhang)
+    // render category axis (also updates gutters if rotated labels overhang)
     const catLabels = Array.from({ length: n }, (_, i) => (m.categories[i] != null ? String(m.categories[i]) : ''));
-    const catAxisView = m.xlabels && !continuousX ? buildCatAxis(m, ctx, catLabels, gVars, leftLabels, rightGap) : false;
-    return html`<div class="lm-chart-plotblock" style="${Object.keys(gVars).length ? css(gVars) : false}">
+    const catAxisView = m.xlabels && !continuousX ? buildCatAxis(m, ctx, catLabels, gutters, rightGap) : false;
+    return html`<div class="lm-chart-plotblock" style="${Object.keys(gutters.vars).length ? css(gutters.vars) : false}">
         <div class="lm-chart-area">
             ${m.ytitle && !rightOnly ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
             <div class="lm-chart-plotcol">
@@ -1434,9 +1432,9 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
     const wfBox = ctx.metrics.value;
     const wfTickH = Math.ceil(axisFontSpec(m.fonts, 'ylabels', wfBox ? wfBox.fontSize : 16, wfBox ? wfBox.fontFamily : DEFAULT_CHART_FONT).px * 1.25);
     const wfMask = thinTickMask(sc.ticks.map(() => wfTickH), wfBox ? wfBox.plotH : 0, 4, sc.ticks.findIndex((t) => Math.abs(t) < 1e-9));
-    const wfGVars = gutterVars(m, ctx, m.ylabels, sc.ticks.filter((_, i) => wfMask[i]).map((t) => ctx.fmt(t)));
-    const wfCatAxis = m.xlabels ? buildCatAxis(m, ctx, shown.map((s) => s.name || ''), wfGVars, m.ylabels, false) : false;
-    return html`<div class="lm-chart-plotblock" style="${Object.keys(wfGVars).length ? css(wfGVars) : false}">
+    const wfGutters = gutterVars(m, ctx, m.ylabels, sc.ticks.filter((_, i) => wfMask[i]).map((t) => ctx.fmt(t)));
+    const wfCatAxis = m.xlabels ? buildCatAxis(m, ctx, shown.map((s) => s.name || ''), wfGutters, false) : false;
+    return html`<div class="lm-chart-plotblock" style="${Object.keys(wfGutters.vars).length ? css(wfGutters.vars) : false}">
         <div class="lm-chart-area">
             ${m.ytitle ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
             <div class="lm-chart-plotcol">
@@ -1460,10 +1458,10 @@ const cartesianFrame = (m: Model, ticksDesc: number[], n: number, colMark: (i: n
     const fBox = ctx.metrics.value;
     const fTickH = Math.ceil(axisFontSpec(m.fonts, 'ylabels', fBox ? fBox.fontSize : 16, fBox ? fBox.fontFamily : DEFAULT_CHART_FONT).px * 1.25);
     const fMask = thinTickMask(ticksDesc.map(() => fTickH), fBox ? fBox.plotH : 0, 4, ticksDesc.findIndex((t) => Math.abs(t) < 1e-9));
-    const fGVars = gutterVars(m, ctx, m.ylabels, ticksDesc.filter((_, i) => fMask[i]).map((t) => ctx.fmt(t)));
+    const fGutters = gutterVars(m, ctx, m.ylabels, ticksDesc.filter((_, i) => fMask[i]).map((t) => ctx.fmt(t)));
     const fLabels = Array.from({ length: n }, (_, i) => (m.categories[i] != null ? String(m.categories[i]) : ''));
-    const fCatAxis = m.xlabels ? buildCatAxis(m, ctx, fLabels, fGVars, m.ylabels, false) : false;
-    return html`<div class="lm-chart-plotblock" style="${Object.keys(fGVars).length ? css(fGVars) : false}">
+    const fCatAxis = m.xlabels ? buildCatAxis(m, ctx, fLabels, fGutters, false) : false;
+    return html`<div class="lm-chart-plotblock" style="${Object.keys(fGutters.vars).length ? css(fGutters.vars) : false}">
         <div class="lm-chart-area">
             ${m.ytitle ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
             <div class="lm-chart-plotcol">

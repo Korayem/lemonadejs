@@ -207,18 +207,16 @@ export const scatterChart = (m: Model, ctx: RenderCtx): View => {
                 y2Mask[i] ? html`<span class="lm-chart-tick-r">${ctx.fmt(t)}</span>` : false
             }</div>`)}</div>`
         : false;
-    const gVars = gutterVars(
+    const gutters = gutterVars(
         m, ctx, leftLabels, leftLabels ? yTicks.filter((_, i) => yMask[i]).map((t) => ctx.fmt(t)) : [],
         rightShown, rightShown ? rightTicks.filter((_, i) => y2Mask[i]).map((t) => ctx.fmt(t)) : [],
     );
     const xfmt = ctx.xformat();
     const xTickLabels = m.xlabels ? xTicks.map((t) => (typeof xfmt === 'function' ? String(xfmt(t)) : ctx.fmt(t))) : [];
     const xSpec = axisFontSpec(m.fonts, 'xlabels', sRootSize, sRootFamily);
-    const leftGutterPx = leftLabels ? (parseInt(gVars['--lm-chart-gutter'] || '44', 10) || 44) : 10;
-    const rightGutterPx = rightShown ? (parseInt(gVars['--lm-chart-gutter-r'] || '40', 10) || 40) : 10;
-    const xAvail = sBox && sBox.plotW > 0 ? Math.max(0, sBox.plotW - leftGutterPx - rightGutterPx) : 0;
+    const xAvail = sBox && sBox.plotW > 0 ? Math.max(0, sBox.plotW - gutters.left - gutters.right) : 0;
     const xMask = m.xlabels ? thinTickMask(xTickLabels.map((s) => measureTextWidth(s, xSpec.font, xSpec.px)), xAvail, 10, zIdx(xTicks)) : [];
-    return html`<div class="lm-chart-plotblock" style="${Object.keys(gVars).length ? css(gVars) : false}">
+    return html`<div class="lm-chart-plotblock" style="${Object.keys(gutters.vars).length ? css(gutters.vars) : false}">
         <div class="lm-chart-area">
             ${m.ytitle && !rightOnly ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
             <div class="lm-chart-plotcol">
