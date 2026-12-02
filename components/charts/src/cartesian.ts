@@ -20,42 +20,60 @@ export interface GutterLayout {
     right: number;
 }
 
-/** Compute measured value-axis gutter overrides (--lm-chart-gutter / -r) and
- *  return the effective numeric left/right px widths once. Leaves the default
+export interface YAxesLayout {
+    leftMask: boolean[];
+    rightMask: boolean[];
+    gutters: GutterLayout;
+}
+
+/** Thin left/right value-axis ticks to fit `plotH` and compute measured gutter
+ *  widths + CSS vars (--lm-chart-gutter / -r) in one pass. Leaves the default
  *  44px/40px CSS tokens untouched when ticks already fit. */
-export const gutterVars = (
+export const measureYAxes = (
     m: Model,
     ctx: RenderCtx,
     leftShown: boolean,
-    leftLabels: string[],
+    leftTicks: number[],
+    fmtLeft: (t: number) => string,
     rightShown = false,
-    rightLabels: string[] = [],
-): GutterLayout => {
-    const vars: Record<string, string> = {};
+    rightTicks: number[] = [],
+    fmtRight: (t: number) => string = fmtLeft,
+): YAxesLayout => {
     const box = ctx.metrics.value;
     const rootSize = box ? box.fontSize : 16;
     const rootFamily = box ? box.fontFamily : DEFAULT_CHART_FONT;
+    const plotH = box ? box.plotH : 0;
+    const zIdx = (ts: number[]): number => ts.findIndex((t) => Math.abs(t) < 1e-9);
+    const lSpec = axisFontSpec(m.fonts, 'ylabels', rootSize, rootFamily);
+    const rSpec = axisFontSpec(m.fonts, 'y2labels', rootSize, rootFamily, 'ylabels');
+    const leftMask = leftShown ? thinTickMask(leftTicks.map(() => Math.ceil(lSpec.px * 1.25)), plotH, 4, zIdx(leftTicks)) : [];
+    const rightMask = rightShown ? thinTickMask(rightTicks.map(() => Math.ceil(rSpec.px * 1.25)), plotH, 4, zIdx(rightTicks)) : [];
+    const vars: Record<string, string> = {};
     let left = leftShown ? DEFAULT_LEFT_GUTTER : DEFAULT_PAD_R;
     let right = rightShown ? DEFAULT_RIGHT_GUTTER : DEFAULT_PAD_R;
     if (!leftShown) {
         vars['--lm-chart-gutter'] = 'var(--lm-chart-pad-r)';
-    } else if (leftLabels.length) {
-        const spec = axisFontSpec(m.fonts, 'ylabels', rootSize, rootFamily);
-        const needed = Math.ceil(measureMaxWidth(leftLabels, spec.font, spec.px)) + TICK_PAD;
-        left = Math.max(DEFAULT_LEFT_GUTTER, needed);
-        if (needed > DEFAULT_LEFT_GUTTER || fontPx(m.fonts, 'ylabels', 0) > 0) {
-            vars['--lm-chart-gutter'] = left + 'px';
+    } else if (leftTicks.length) {
+        const labels = leftTicks.filter((_, i) => leftMask[i]).map(fmtLeft);
+        if (labels.length) {
+            const needed = Math.ceil(measureMaxWidth(labels, lSpec.font, lSpec.px)) + TICK_PAD;
+            left = Math.max(DEFAULT_LEFT_GUTTER, needed);
+            if (needed > DEFAULT_LEFT_GUTTER || fontPx(m.fonts, 'ylabels', 0) > 0) {
+                vars['--lm-chart-gutter'] = left + 'px';
+            }
         }
     }
-    if (rightShown && rightLabels.length) {
-        const spec = axisFontSpec(m.fonts, 'y2labels', rootSize, rootFamily, 'ylabels');
-        const needed = Math.ceil(measureMaxWidth(rightLabels, spec.font, spec.px)) + TICK_PAD;
-        right = Math.max(DEFAULT_RIGHT_GUTTER, needed);
-        if (needed > DEFAULT_RIGHT_GUTTER || fontPx(m.fonts, 'y2labels', 0) > 0) {
-            vars['--lm-chart-gutter-r'] = right + 'px';
+    if (rightShown && rightTicks.length) {
+        const labels = rightTicks.filter((_, i) => rightMask[i]).map(fmtRight);
+        if (labels.length) {
+            const needed = Math.ceil(measureMaxWidth(labels, rSpec.font, rSpec.px)) + TICK_PAD;
+            right = Math.max(DEFAULT_RIGHT_GUTTER, needed);
+            if (needed > DEFAULT_RIGHT_GUTTER || fontPx(m.fonts, 'y2labels', 0) > 0) {
+                vars['--lm-chart-gutter-r'] = right + 'px';
+            }
         }
     }
-    return { vars, left, right };
+    return { leftMask, rightMask, gutters: { vars, left, right } };
 };
 
 interface CatLayout {
@@ -561,10 +579,6 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         )
         : 0;
 
-    // Tick line height for vertical tick-label thinning (scales stay upstream)
-    const vTickSpec = axisFontSpec(m.fonts, rightOnly ? 'y2labels' : 'ylabels', rootSize, rootFamily, rightOnly ? 'ylabels' : undefined);
-    const vTickH = Math.ceil(vTickSpec.px * 1.25);
-
     // Build a scale for a set of series (one per y-axis); fixedK aligns the
     // secondary axis to the primary's interval count so gridlines line up.
     const buildScale = (sset: NormSeries[], useY: boolean, fixedK: number | null, rev: boolean): Scale => {
@@ -711,21 +725,14 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
     const fmtTick = (t: number, sc: Scale): string => (sc.percent ? Math.round(t) + '%' : fmt(t));
 
     const zeroIdxOf = (ts: number[]): number => ts.findIndex((t) => Math.abs(t) < 1e-9);
-    // Precompute vertical gutters and line obstacles for combo charts so bar
-    // value labels can move clear of crossing line paths and markers.
     const rightScale = rightOnly ? primary : secondary;
-    const rightSpec = axisFontSpec(m.fonts, 'y2labels', rootSize, rootFamily, 'ylabels');
-    const rightTickMask = rightScale && rightGap
-        ? thinTickMask(rightScale.ticks.map(() => Math.ceil(rightSpec.px * 1.25)), plotH, 4, zeroIdxOf(rightScale.ticks))
-        : [];
     const leftLabels = m.ylabels && !rightOnly;
-    const leftTickMask = !horizontal && leftLabels ? thinTickMask(ticks.map(() => vTickH), plotH, 4, zeroIdxOf(ticks)) : [];
-    const leftTickLabels = !horizontal && leftLabels ? ticks.filter((_, i) => leftTickMask[i]).map((t) => fmtTick(t, primary)) : [];
-    const rightTickLabels = !horizontal && rightScale && rightGap
-        ? rightScale.ticks.filter((_, i) => rightTickMask[i]).map((t) => fmtTick(t, rightScale)) : [];
-    const gutters: GutterLayout = !horizontal
-        ? gutterVars(m, ctx, leftLabels, leftTickLabels, rightGap, rightTickLabels)
-        : { vars: {}, left: DEFAULT_PAD_R, right: DEFAULT_PAD_R };
+    const { leftMask: leftTickMask, rightMask: rightTickMask, gutters } = !horizontal
+        ? measureYAxes(
+            m, ctx, leftLabels, ticks, (t) => fmtTick(t, primary),
+            !!(rightScale && rightGap), rightScale ? rightScale.ticks : [], (t) => fmtTick(t, rightScale!),
+        )
+        : { leftMask: [], rightMask: [], gutters: { vars: {}, left: DEFAULT_PAD_R, right: DEFAULT_PAD_R } };
 
     // Settle category axis (and any rotated-label overhang on gutters / pad-r)
     // BEFORE projecting combo line/bar collision geometry.
@@ -1540,10 +1547,7 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
             left: ((((m.xreverse ? n - 2 - i : i) + 0.74) / n) * 100).toFixed(2) + '%',
             width: ((0.52 / n) * 100).toFixed(2) + '%',
         })}"></div>`);
-    const wfBox = ctx.metrics.value;
-    const wfTickH = Math.ceil(axisFontSpec(m.fonts, 'ylabels', wfBox ? wfBox.fontSize : 16, wfBox ? wfBox.fontFamily : DEFAULT_CHART_FONT).px * 1.25);
-    const wfMask = thinTickMask(sc.ticks.map(() => wfTickH), wfBox ? wfBox.plotH : 0, 4, sc.ticks.findIndex((t) => Math.abs(t) < 1e-9));
-    const wfGutters = gutterVars(m, ctx, m.ylabels, sc.ticks.filter((_, i) => wfMask[i]).map((t) => ctx.fmt(t)));
+    const { leftMask: wfMask, gutters: wfGutters } = measureYAxes(m, ctx, m.ylabels, sc.ticks, ctx.fmt);
     const wfCatAxis = m.xlabels ? buildCatAxis(m, ctx, shown.map((s) => s.name || ''), wfGutters, false) : false;
     return html`<div class="lm-chart-plotblock" style="${Object.keys(wfGutters.vars).length ? css(wfGutters.vars) : false}">
         <div class="lm-chart-area">
@@ -1566,10 +1570,7 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
 
 /* ----- shared cartesian frame (grid + per-category marks + x-axis) ----- */
 const cartesianFrame = (m: Model, ticksDesc: number[], n: number, colMark: (i: number) => View | false, ctx: RenderCtx, overlay?: View | false): View => {
-    const fBox = ctx.metrics.value;
-    const fTickH = Math.ceil(axisFontSpec(m.fonts, 'ylabels', fBox ? fBox.fontSize : 16, fBox ? fBox.fontFamily : DEFAULT_CHART_FONT).px * 1.25);
-    const fMask = thinTickMask(ticksDesc.map(() => fTickH), fBox ? fBox.plotH : 0, 4, ticksDesc.findIndex((t) => Math.abs(t) < 1e-9));
-    const fGutters = gutterVars(m, ctx, m.ylabels, ticksDesc.filter((_, i) => fMask[i]).map((t) => ctx.fmt(t)));
+    const { leftMask: fMask, gutters: fGutters } = measureYAxes(m, ctx, m.ylabels, ticksDesc, ctx.fmt);
     const fLabels = Array.from({ length: n }, (_, i) => (m.categories[i] != null ? String(m.categories[i]) : ''));
     const fCatAxis = m.xlabels ? buildCatAxis(m, ctx, fLabels, fGutters, false) : false;
     return html`<div class="lm-chart-plotblock" style="${Object.keys(fGutters.vars).length ? css(fGutters.vars) : false}">
