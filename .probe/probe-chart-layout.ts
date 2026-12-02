@@ -33,10 +33,26 @@ interface CaseDef {
  *  never a marker, and must stay attached to their own bar. */
 const checkComboLineHits = (root: HTMLElement, minLabels = 1): { ok: boolean; detail: Record<string, unknown> } => {
     const labels = [...root.querySelectorAll('.lm-chart-bar .lm-chart-value')] as HTMLElement[];
+    const allValLabels = [...root.querySelectorAll('.lm-chart-bar .lm-chart-value, .lm-chart-point-label')] as HTMLElement[];
     const paths = [...root.querySelectorAll('path.lm-chart-line')] as SVGPathElement[];
     const markers = [...root.querySelectorAll('.lm-chart-marker')] as HTMLElement[];
     const hits: Array<{ label: string; kind: string }> = [];
     const detached: Array<{ label: string; gap: number }> = [];
+    const pathHitsBox = (l: number, t: number, r: number, b: number): boolean => {
+        for (const p of paths) {
+            const total = p.getTotalLength();
+            const ctm = p.getScreenCTM();
+            if (!ctm || !total) continue;
+            const steps = Math.max(80, Math.ceil(total * 3));
+            for (let k = 0; k <= steps; k++) {
+                const pt = p.getPointAtLength((total * k) / steps);
+                const sx = pt.x * ctm.a + pt.y * ctm.c + ctm.e;
+                const sy = pt.x * ctm.b + pt.y * ctm.d + ctm.f;
+                if (sx >= l - 1 && sx <= r + 1 && sy >= t - 1 && sy <= b + 1) return true;
+            }
+        }
+        return false;
+    };
     for (const lbl of labels) {
         const backed = lbl.getAttribute('data-backed') === 'true';
         let r = lbl.getBoundingClientRect();
@@ -46,7 +62,8 @@ const checkComboLineHits = (root: HTMLElement, minLabels = 1): { ok: boolean; de
             r = range.getBoundingClientRect();
         }
         if (!r.width || !r.height) continue;
-        // Attachment check (#14): label must sit inside its bar or touch its bar's outside edge (<= 6px gap)
+        // Attachment check (#14): attached when inside the bar, touching its outside edge
+        // (<= 6.5 px), or lifted past only a crossing line/marker (never past another label).
         const ownBar = lbl.closest('.lm-chart-bar') as HTMLElement | null;
         if (ownBar) {
             const br = ownBar.getBoundingClientRect();
@@ -54,27 +71,28 @@ const checkComboLineHits = (root: HTMLElement, minLabels = 1): { ok: boolean; de
             const neg = ownBar.getAttribute('data-neg') === 'true';
             const edgeGap = neg ? r.top - br.bottom : br.top - r.bottom;
             if (!isInside && (edgeGap < -1.5 || edgeGap > 6.5)) {
-                detached.push({ label: lbl.textContent?.trim() || '', gap: Number(edgeGap.toFixed(1)) });
+                const bL = Math.min(r.left, br.left);
+                const bR = Math.max(r.right, br.right);
+                const bT = neg ? br.bottom : r.bottom;
+                const bB = neg ? r.top : br.top;
+                const climbedLabel = allValLabels.some((other) => {
+                    if (other === lbl) return false;
+                    const or = other.getBoundingClientRect();
+                    return or.width > 0.5 && or.height > 0.5
+                        && Math.min(bR, or.right) - Math.max(bL, or.left) > 1
+                        && Math.min(bB, or.bottom) - Math.max(bT, or.top) > 1;
+                });
+                const hasMarkerBetween = markers.some((mk) => {
+                    const mr = mk.getBoundingClientRect();
+                    return Math.min(bR, mr.right) - Math.max(bL, mr.left) > 0.5
+                        && Math.min(bB, mr.bottom) - Math.max(bT, mr.top) > 0.5;
+                });
+                const validLift = edgeGap > 0 && !climbedLabel && (hasMarkerBetween || pathHitsBox(bL, bT, bR, bB));
+                if (!validLift) detached.push({ label: lbl.textContent?.trim() || '', gap: Number(edgeGap.toFixed(1)) });
             }
         }
-        if (!backed) {
-            for (const p of paths) {
-                const total = p.getTotalLength();
-                const ctm = p.getScreenCTM();
-                if (!ctm || !total) continue;
-                const steps = Math.max(80, Math.ceil(total * 3));
-                let hit = false;
-                for (let k = 0; k <= steps; k++) {
-                    const pt = p.getPointAtLength((total * k) / steps);
-                    const sx = pt.x * ctm.a + pt.y * ctm.c + ctm.e;
-                    const sy = pt.x * ctm.b + pt.y * ctm.d + ctm.f;
-                    if (sx >= r.left - 1 && sx <= r.right + 1 && sy >= r.top - 1 && sy <= r.bottom + 1) {
-                        hit = true;
-                        break;
-                    }
-                }
-                if (hit) hits.push({ label: lbl.textContent?.trim() || '', kind: 'line' });
-            }
+        if (!backed && pathHitsBox(r.left, r.top, r.right, r.bottom)) {
+            hits.push({ label: lbl.textContent?.trim() || '', kind: 'line' });
         }
         // Line markers are values: NEVER exempt backed labels from the marker hit check
         for (const mk of markers) {
@@ -263,7 +281,7 @@ const CASES: CaseDef[] = [
                 { name: 'Spend', type: 'bar', labels: true, data: [904.37, 887.15, 760.50, 910.00, 820.25, 845.10, 790.00] },
                 { name: 'Budget', type: 'line', dashed: true, labels: false, data: [915, 895, 790, 900, 835, 860, 805] },
             ] as ChartSeries[]}" />`,
-        extra: (root) => checkComboLineHits(root, 0),
+        extra: checkComboLineHits,
     },
     {
         id: 'issue-4-grouped',
@@ -302,7 +320,7 @@ const CASES: CaseDef[] = [
                 { name: 'Net', type: 'bar', labels: true, data: [-320, -280, -350, -240, -300, -260] },
                 { name: 'Target', type: 'line', labels: false, data: [-340, -300, -370, -260, -320, -280] },
             ] as ChartSeries[]}" />`,
-        extra: (root) => checkComboLineHits(root, 0),
+        extra: checkComboLineHits,
     },
     {
         id: 'issue-3-rotated-short',

@@ -70,10 +70,11 @@
  * `{ type, order?, period?, color?, dashed?, width? }`. Any series takes
  * `labels` (its value labels, overriding the chart `labels`; unset =
  * follow the chart). Value labels stay attached to their own mark—at its
- * outside edge (or inside when it fits, or on its leader line spread along
- * the side for pies)—with surface backing where a line path or another
- * bar's body crosses them, and hide rather than cover another label, a
- * marker or another bar's end.
+ * outside edge, inside when it fits, lifted the shortest distance past a
+ * crossing line or marker (never past another label), or on a leader line
+ * spread along the side for pies—with a surface halo where a line path or
+ * another bar's body crosses them, and hide rather than cover another
+ * label, a marker or another bar's end.
  *
  * A waterfall styles its bars by kind: `positive` (the increases),
  * `negative` and `total` on the series, each `{ color, border: { color,

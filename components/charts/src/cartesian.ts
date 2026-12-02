@@ -247,6 +247,7 @@ export interface LabelScene {
     boxes: ObsBox[];
     bars: ObsBar[];
     placedLabels: ObsBox[];
+    lineLabels?: ObsBox[];
     bounds: ObsBox;
     valFont: string;
     valPx: number;
@@ -358,6 +359,22 @@ const placeBarLabel = (
         for (const y of Math.abs(midY - endY) >= 2 ? [endY, midY] : [endY]) {
             if (tryPut({ l: cx - lw / 2, t: y, r: cx + lw / 2, b: y + lh }, true)) {
                 return { inside: true, style: { top: Math.round(y - bar.t) + 'px', color: textOn(barColor) } };
+            }
+        }
+    }
+    if (scene.boxes.length || scene.segs.length) {
+        for (let lift = 2; lift <= 36; lift += 2) {
+            const t = neg ? bar.b + 3 + lift : bar.t - 3 - lh - lift;
+            const cand: ObsBox = { l: cx - lw / 2, t, r: cx + lw / 2, b: t + lh };
+            const band: ObsBox = neg ? { l: cand.l, t: bar.b, r: cand.r, b: cand.b } : { l: cand.l, t: cand.t, r: cand.r, b: bar.t };
+            if (scene.placedLabels.some((lbl) => boxHits(band, lbl, 1.5))
+                || (scene.lineLabels && scene.lineLabels.some((lbl) => boxHits(band, lbl, 1.5)))) break;
+            if (tryPut(cand, true)) {
+                return {
+                    reloc: true,
+                    backed: hitsDarkBody(scene, cand, bar.col, bar.slot),
+                    style: neg ? { marginTop: (3 + lift) + 'px' } : { marginBottom: (3 + lift) + 'px' },
+                };
             }
         }
     }
@@ -804,6 +821,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         const segs: ObsSeg[] = [];
         const boxes: ObsBox[] = [];
         const barRects: ObsBar[] = [];
+        const lineLabels: ObsBox[] = [];
         const hasTopHeader = !!(m.title || m.subtitle) && m.titleposition !== 'bottom';
         const plotW = horizontal ? Math.max(40, box.plotW - ycatsW - hPadR) : Math.max(40, box.plotW - gutters.left - gutters.right);
         const slotCount = dualStackedBars ? 2 : stacked ? 1 : Math.max(1, barSeries.length);
@@ -896,6 +914,11 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                         boxes.push(mb);
                         markerBoxMap.set(`${sIndex(ls)}:${j}`, mb);
                     }
+                    if (showLabels(ls, m)) {
+                        const lw = measureTextWidth(fmt(p.value), valSpec.font, valSpec.px);
+                        const lh = Math.ceil(valSpec.px * 1.25);
+                        lineLabels.push({ l: px - lw / 2, t: py - 7 - lh, r: px + lw / 2, b: py - 7 });
+                    }
                 }
                 if (run.length) pushRun(run, ls, pad);
             }
@@ -903,7 +926,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         const bounds: ObsBox = horizontal
             ? { l: 0, r: plotW + hPadR - 2, t: hasTopHeader || !!(hTopScale && (m.x2title || m.x2labels)) ? -6 : 0, b: plotH }
             : { l: -(gutters.left - 2), r: plotW + gutters.right - 2, t: -(hasTopHeader ? 22 : 16) + 2, b: plotH };
-        return { horizontal, segs, boxes, bars: barRects, placedLabels: [], bounds, valFont: valSpec.font, valPx: valSpec.px };
+        return { horizontal, segs, boxes, bars: barRects, placedLabels: [], lineLabels, bounds, valFont: valSpec.font, valPx: valSpec.px };
     })();
 
     const column = (i: number): View => {

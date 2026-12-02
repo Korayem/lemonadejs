@@ -2945,9 +2945,9 @@ describe('components/charts — series options, trendlines and axes', () => {
                 ],
             });
             const wideVals = h.queryAll('.lm-chart-bar .lm-chart-value');
-            // None may go inside a bar narrower than its text or float away from its bar (#4, #14)
+            // None may go inside a bar narrower than its text; lifted above the crossing marker (#4, review of #14)
             expect(wideVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
-            expect(wideVals.every((v) => !styleN(v).includes('margin-bottom'))).toBe(true);
+            expect(wideVals.some((v) => styleN(v).includes('margin-bottom'))).toBe(true);
             h.unmount();
 
             // 2. Grouped combo (2 bar series + crossing line) at 390px: bars are ~10px wide
@@ -2962,7 +2962,7 @@ describe('components/charts — series options, trendlines and axes', () => {
             });
             const grpVals = h.queryAll('.lm-chart-bar .lm-chart-value');
             expect(grpVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
-            expect(grpVals.every((v) => !styleN(v).includes('margin-bottom'))).toBe(true);
+            expect(grpVals.some((v) => styleN(v).includes('margin-bottom'))).toBe(true);
         } finally {
             spy.mockRestore();
             if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
@@ -3053,7 +3053,7 @@ describe('components/charts — series options, trendlines and axes', () => {
             h.unmount();
 
             // 2. Negative bars with wide formatted labels crossed by a line right below the bar:
-            //    must stay attached or hide rather than floating away (#4, #14).
+            //    lift downward past the crossing marker when no other label blocks (#4, review of #14).
             h = t(Chart, {
                 type: 'bar',
                 categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
@@ -3069,11 +3069,11 @@ describe('components/charts — series options, trendlines and axes', () => {
             });
             const negVals = h.queryAll('.lm-chart-bar[data-neg="true"] .lm-chart-value');
             expect(negVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
-            expect(negVals.every((v) => !styleN(v).includes('margin-top'))).toBe(true);
+            expect(negVals.some((v) => styleN(v).includes('margin-top'))).toBe(true);
             h.unmount();
 
             // 3. Wide label next to a line marker (Wed: bar 760.50, marker at 790):
-            //    hides rather than backing over the marker or floating away above it (#4, #14).
+            //    lifts past the marker rather than backing over it (#4, review of #14).
             h = t(Chart, {
                 type: 'bar',
                 categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
@@ -3085,7 +3085,10 @@ describe('components/charts — series options, trendlines and axes', () => {
                     { name: 'Budget', type: 'line', labels: false, data: [915, 895, 790, 900, 835, 860, 805] },
                 ],
             });
-            expect(h.queryAll('.lm-chart-col')[2].querySelector('.lm-chart-value')).toBeNull();
+            const wedVal = h.queryAll('.lm-chart-col')[2].querySelector('.lm-chart-value');
+            expect(wedVal).not.toBeNull();
+            expect(wedVal!.getAttribute('data-backed')).not.toBe('true');
+            expect(styleN(wedVal!)).toContain('margin-bottom');
         } finally {
             spy.mockRestore();
             if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
