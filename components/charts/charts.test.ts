@@ -3189,6 +3189,26 @@ describe('components/charts — series options, trendlines and axes', () => {
                 series: [{ name: 'Score', data: [480, 360, 240, 110] }],
             });
             expect(h.queryAll('.lm-chart-ycat').map((e) => e.textContent?.trim()).filter(Boolean).length).toBe(4);
+            h.unmount();
+
+            // Grouped horizontal bars with 13 short one-line names that fit their
+            // category rows (~14.5 px each) keep every name (review of #12).
+            Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+                configurable: true,
+                get() { return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 188 : 240; },
+            });
+            const teams = Array.from({ length: 13 }, (_, i) => 'Team ' + String.fromCharCode(65 + i));
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                height: 240,
+                categories: teams,
+                series: [
+                    { name: 'Current', data: teams.map((_, i) => 500 - i * 30) },
+                    { name: 'Prior', data: teams.map((_, i) => 420 - i * 25) },
+                ],
+            });
+            expect(h.queryAll('.lm-chart-ycat').map((e) => e.textContent?.trim()).filter(Boolean)).toEqual(teams);
         } finally {
             spy.mockRestore();
             if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);

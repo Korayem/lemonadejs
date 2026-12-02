@@ -1427,9 +1427,8 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         let ycatThinned = false;
         if (m.ylabels && hYSpec && plotH > 0 && n > 1) {
             const textW = Math.max(20, ycatsW - 8);
-            const yLineH = Math.ceil(hYSpec.px * 1.25);
             const rowH = plotH / n;
-            const heights = ycatLabels.map((s) => wrappedLineCount(s, textW, hYSpec.font, hYSpec.px, true) * yLineH);
+            const heights = ycatLabels.map((s) => (wrappedLineCount(s, textW, hYSpec.font, hYSpec.px, true) - 1) * hYSpec.px * 1.2 + hYSpec.px * 1.1);
             if (!heights.every((h) => h <= rowH + 0.5)) {
                 ycatMask = thinTickMask(heights, plotH, 4, -1, 'slot-flush');
                 ycatThinned = ycatMask.some((v) => !v);
