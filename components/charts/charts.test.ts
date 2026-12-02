@@ -1971,6 +1971,90 @@ describe('components/charts', () => {
         expect(handle.queryAll('.lm-chart-value').map((l) => l.textContent)).toEqual(['33%', '67%']);
     });
 
+    it('stackedbar: honors per-series type: line and axis: right on separate scales', () => {
+        const parseTick = (s: string): number => {
+            const m = s.match(/^(-?[\d.]+)([kMB])?$/);
+            if (!m) return Number(s);
+            const mul = m[2] === 'k' ? 1e3 : m[2] === 'M' ? 1e6 : m[2] === 'B' ? 1e9 : 1;
+            return Number(m[1]) * mul;
+        };
+        handle = t(Chart, {
+            type: 'stackedbar',
+            categories: ['Mon', 'Tue'],
+            ytitle: 'Count',
+            y2title: 'Value',
+            series: [
+                { name: 'A', data: [10, 20] },
+                { name: 'B', data: [5, 5] },
+                { name: 'Value', type: 'line', axis: 'right', data: [4000, 5000] },
+            ],
+        });
+        // only the two bar series stack (2 bars per column, 4 total); Value draws as a line
+        expect(handle.queryAll('.lm-chart-bar').length).toBe(4);
+        expect(handle.queryAll('.lm-chart-line').length).toBe(1);
+        // left axis scales to the stacked bars alone (max stacked = 25), not the line (5000)
+        const leftTicks = handle.queryAll('.lm-chart-tick').map((e) => parseTick(e.textContent!));
+        expect(Math.max(...leftTicks)).toBeGreaterThanOrEqual(25);
+        expect(Math.max(...leftTicks)).toBeLessThan(100);
+        // right axis draws with its own scale covering the line values
+        const rightTicks = handle.queryAll('.lm-chart-tick-r').map((e) => parseTick(e.textContent!));
+        expect(rightTicks.length).toBe(leftTicks.length);
+        expect(Math.max(...rightTicks)).toBeGreaterThanOrEqual(5000);
+        expect(handle.query('.lm-chart-y2title')!.textContent).toBe('Value');
+        handle.unmount();
+
+        // left-axis line shares the primary scale without adding onto the bar stack
+        handle = t(Chart, {
+            type: 'stackedbar',
+            categories: ['Mon', 'Tue'],
+            series: [
+                { name: 'A', data: [10, 20] },
+                { name: 'B', data: [5, 5] },
+                { name: 'Target', type: 'line', data: [35, 15] },
+            ],
+        });
+        expect(handle.queryAll('.lm-chart-bar').length).toBe(4);
+        expect(handle.queryAll('.lm-chart-line').length).toBe(1);
+        expect(handle.queryAll('.lm-chart-tick-r').length).toBe(0);
+        const sharedMax = Math.max(...handle.queryAll('.lm-chart-tick').map((e) => parseTick(e.textContent!)));
+        expect(sharedMax).toBeGreaterThanOrEqual(35);
+        expect(sharedMax).toBeLessThanOrEqual(45); // not 10+5+35 = 50
+        handle.unmount();
+
+        // percent stackedbar + right-axis line: left shows %, right keeps its own value scale
+        handle = t(Chart, {
+            type: 'stackedbar',
+            stackmode: 'percent',
+            categories: ['Mon', 'Tue'],
+            series: [
+                { name: 'A', data: [10, 20] },
+                { name: 'B', data: [10, 20] },
+                { name: 'Value', type: 'line', axis: 'right', data: [4000, 5000] },
+            ],
+        });
+        expect(handle.queryAll('.lm-chart-tick')[0].textContent).toBe('100%');
+        const pctRight = handle.queryAll('.lm-chart-tick-r').map((e) => e.textContent!);
+        expect(pctRight.every((txt) => !txt.endsWith('%'))).toBe(true);
+        expect(Math.max(...pctRight.map(parseTick))).toBeGreaterThanOrEqual(5000);
+        handle.unmount();
+
+        // vertical stackedbar with bars on both axes: separate scales, side-by-side stacks
+        handle = t(Chart, {
+            type: 'stackedbar',
+            categories: ['Mon', 'Tue'],
+            series: [
+                { name: 'A', data: [10, 20] },
+                { name: 'B', data: [5, 5] },
+                { name: 'R', axis: 'right', data: [4000, 5000] },
+            ],
+        });
+        const dualLeft = handle.queryAll('.lm-chart-tick').map((e) => parseTick(e.textContent!));
+        const dualRight = handle.queryAll('.lm-chart-tick-r').map((e) => parseTick(e.textContent!));
+        expect(Math.max(...dualLeft)).toBeLessThan(100);
+        expect(Math.max(...dualRight)).toBeGreaterThanOrEqual(5000);
+        expect(handle.queryAll('.lm-chart-col')[0].querySelectorAll('.lm-chart-barslot').length).toBe(2);
+    });
+
     it('negatives: bars get a zero baseline and grow downward', () => {
         handle = t(Chart, {
             type: 'bar', categories: ['A', 'B'],

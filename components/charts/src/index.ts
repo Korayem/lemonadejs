@@ -625,8 +625,8 @@ export const Charts = component('charts', {
         // pure bars; a continuous x (line-only datetime/linear) flips its
         // positions there and must keep its data order (p.x vs index)
         const vis = m.series.filter((s) => !isHidden(s.name));
-        const horizontalBars = m.horizontal && (m.type === 'stackedbar' || vis.every((s) => s.type === 'bar'));
-        const continuousX = (m.xtype === 'datetime' || m.xtype === 'linear') && m.type !== 'stackedbar'
+        const horizontalBars = m.horizontal && vis.every((s) => s.type === 'bar');
+        const continuousX = (m.xtype === 'datetime' || m.xtype === 'linear')
             && vis.some((s) => s.type !== 'bar') && vis.every((s) => s.type !== 'bar');
         return !horizontalBars && !continuousX;
     };
