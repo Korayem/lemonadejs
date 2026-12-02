@@ -2736,4 +2736,45 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('combo chart moves bar value labels clear of a crossing line series while leaving clear labels in place (#4)', () => {
+        // jsdom has no layout or 2D canvas: stub 390x260 container (plot ~200px tall) and 7px/char
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 200 : 260;
+            },
+        });
+        try {
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                series: [
+                    { name: 'Actual', type: 'bar', labels: true, data: [82, 95, 78, 102, 88, 91, 74] },
+                    { name: 'Target', type: 'line', dashed: true, labels: false, data: [88, 92, 84, 96, 90, 94, 80] },
+                ],
+            });
+            const vals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(vals.length).toBe(7);
+            // Mon (82 vs line 88) and Wed (78 vs line 84) collide above the bar -> relocated inside/clear
+            expect(vals[0].getAttribute('data-inside') === 'true' || styleN(vals[0]).includes('margin-bottom')).toBe(true);
+            expect(vals[2].getAttribute('data-inside') === 'true' || styleN(vals[2]).includes('margin-bottom')).toBe(true);
+            // Thu (102 vs line 96) is already clear above the bar -> stays in its default position
+            expect(vals[3].getAttribute('data-inside')).toBeNull();
+            expect(vals[3].getAttribute('style')).toBeNull();
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });

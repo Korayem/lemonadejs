@@ -460,6 +460,16 @@
     margin-top: 3px;
 }
 
+/* bar value label relocated inside its bar to stay clear of a crossing line */
+.lm-chart-barslot .lm-chart-value[data-inside='true'] {
+    left: 50%;
+    right: auto;
+    bottom: auto;
+    transform: translateX(-50%);
+    margin: 0;
+    white-space: nowrap;
+}
+
 /* stacked labels live centred inside the segment */
 .lm-chart-stack[data-stacked='true'] .lm-chart-bar .lm-chart-value {
     position: static;
