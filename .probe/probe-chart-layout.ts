@@ -23,22 +23,38 @@ const WIDTHS = [390, 640] as const;
 interface CaseDef {
     id: string;
     label: string;
+    expectedLabels?: number;
     render: (w: number) => unknown;
     extra?: (root: HTMLElement) => { ok: boolean; detail: Record<string, unknown> };
 }
 
-/** Check combo bar value labels against SVG line paths and markers.
- *  Surface-backed labels (data-backed="true") intentionally mask a line with
- *  opaque surface background and z-index above the line overlay. */
-const checkComboLineHits = (root: HTMLElement): { ok: boolean; detail: Record<string, unknown> } => {
+/** Check combo bar value labels against SVG line paths, markers, and bar attachment (#4, #14).
+ *  Surface-backed labels (data-backed="true") may have a line path underneath,
+ *  never a marker, and must stay attached to their own bar. */
+const checkComboLineHits = (root: HTMLElement, minLabels = 1): { ok: boolean; detail: Record<string, unknown> } => {
     const labels = [...root.querySelectorAll('.lm-chart-bar .lm-chart-value')] as HTMLElement[];
+    const allValLabels = [...root.querySelectorAll('.lm-chart-bar .lm-chart-value, .lm-chart-point-label')] as HTMLElement[];
     const paths = [...root.querySelectorAll('path.lm-chart-line')] as SVGPathElement[];
     const markers = [...root.querySelectorAll('.lm-chart-marker')] as HTMLElement[];
     const hits: Array<{ label: string; kind: string }> = [];
+    const detached: Array<{ label: string; gap: number }> = [];
+    const pathHitsBox = (l: number, t: number, r: number, b: number): boolean => {
+        for (const p of paths) {
+            const total = p.getTotalLength();
+            const ctm = p.getScreenCTM();
+            if (!ctm || !total) continue;
+            const steps = Math.max(80, Math.ceil(total * 3));
+            for (let k = 0; k <= steps; k++) {
+                const pt = p.getPointAtLength((total * k) / steps);
+                const sx = pt.x * ctm.a + pt.y * ctm.c + ctm.e;
+                const sy = pt.x * ctm.b + pt.y * ctm.d + ctm.f;
+                if (sx >= l - 1 && sx <= r + 1 && sy >= t - 1 && sy <= b + 1) return true;
+            }
+        }
+        return false;
+    };
     for (const lbl of labels) {
         const backed = lbl.getAttribute('data-backed') === 'true';
-        // Backed pills paint their element box; unbacked labels paint only their text glyphs
-        // (default .lm-chart-value has transparent left:-12px/right:-12px wings).
         let r = lbl.getBoundingClientRect();
         if (!backed && lbl.firstChild) {
             const range = document.createRange();
@@ -46,24 +62,37 @@ const checkComboLineHits = (root: HTMLElement): { ok: boolean; detail: Record<st
             r = range.getBoundingClientRect();
         }
         if (!r.width || !r.height) continue;
-        if (!backed) {
-            for (const p of paths) {
-                const total = p.getTotalLength();
-                const ctm = p.getScreenCTM();
-                if (!ctm || !total) continue;
-                const steps = Math.max(80, Math.ceil(total * 3));
-                let hit = false;
-                for (let k = 0; k <= steps; k++) {
-                    const pt = p.getPointAtLength((total * k) / steps);
-                    const sx = pt.x * ctm.a + pt.y * ctm.c + ctm.e;
-                    const sy = pt.x * ctm.b + pt.y * ctm.d + ctm.f;
-                    if (sx >= r.left - 1 && sx <= r.right + 1 && sy >= r.top - 1 && sy <= r.bottom + 1) {
-                        hit = true;
-                        break;
-                    }
-                }
-                if (hit) hits.push({ label: lbl.textContent?.trim() || '', kind: 'line' });
+        // Attachment check (#14): attached when inside the bar, touching its outside edge
+        // (<= 6.5 px), or lifted past only a crossing line/marker (never past another label).
+        const ownBar = lbl.closest('.lm-chart-bar') as HTMLElement | null;
+        if (ownBar) {
+            const br = ownBar.getBoundingClientRect();
+            const isInside = r.top >= br.top - 1.5 && r.bottom <= br.bottom + 1.5;
+            const neg = ownBar.getAttribute('data-neg') === 'true';
+            const edgeGap = neg ? r.top - br.bottom : br.top - r.bottom;
+            if (!isInside && (edgeGap < -1.5 || edgeGap > 6.5)) {
+                const bL = Math.min(r.left, br.left);
+                const bR = Math.max(r.right, br.right);
+                const bT = neg ? br.bottom : r.bottom;
+                const bB = neg ? r.top : br.top;
+                const climbedLabel = allValLabels.some((other) => {
+                    if (other === lbl) return false;
+                    const or = other.getBoundingClientRect();
+                    return or.width > 0.5 && or.height > 0.5
+                        && Math.min(bR, or.right) - Math.max(bL, or.left) > 1
+                        && Math.min(bB, or.bottom) - Math.max(bT, or.top) > 1;
+                });
+                const hasMarkerBetween = markers.some((mk) => {
+                    const mr = mk.getBoundingClientRect();
+                    return Math.min(bR, mr.right) - Math.max(bL, mr.left) > 0.5
+                        && Math.min(bB, mr.bottom) - Math.max(bT, mr.top) > 0.5;
+                });
+                const validLift = edgeGap > 0 && !climbedLabel && (hasMarkerBetween || pathHitsBox(bL, bT, bR, bB));
+                if (!validLift) detached.push({ label: lbl.textContent?.trim() || '', gap: Number(edgeGap.toFixed(1)) });
             }
+        }
+        if (!backed && pathHitsBox(r.left, r.top, r.right, r.bottom)) {
+            hits.push({ label: lbl.textContent?.trim() || '', kind: 'line' });
         }
         // Line markers are values: NEVER exempt backed labels from the marker hit check
         for (const mk of markers) {
@@ -76,11 +105,12 @@ const checkComboLineHits = (root: HTMLElement): { ok: boolean; detail: Record<st
         }
     }
     return {
-        ok: labels.length > 0 && hits.length === 0,
+        ok: labels.length >= minLabels && hits.length === 0 && detached.length === 0,
         detail: {
             labels: labels.length,
             backed: labels.filter((l) => l.getAttribute('data-backed') === 'true').length,
             hits,
+            detached,
         },
     };
 };
@@ -222,6 +252,7 @@ const CASES: CaseDef[] = [
     {
         id: 'issue-8',
         label: '#8 horizontal bar value label room',
+        expectedLabels: 4,
         render: () => html`<${Chart} type="bar" horizontal animate="${false}" height="${220}"
             categories="${['Alpha', 'Beta', 'Gamma', 'Delta']}"
             series="${[{ name: 'Total', data: [904.37, 887.15, 861.90, 12.40] }]}"
@@ -230,6 +261,7 @@ const CASES: CaseDef[] = [
     {
         id: 'issue-4',
         label: '#4 bar value labels clear of crossing line',
+        expectedLabels: 7,
         render: () => html`<${Chart} type="bar" animate="${false}" height="${260}"
             categories="${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']}"
             series="${[
@@ -241,6 +273,7 @@ const CASES: CaseDef[] = [
     {
         id: 'issue-4-wide',
         label: '#4 wide formatted labels on narrow bars with crossing line',
+        expectedLabels: 7,
         render: () => html`<${Chart} type="bar" animate="${false}" height="${260}"
             categories="${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']}"
             valueprefix="$" compact="${false}" decimals="${2}"
@@ -253,6 +286,7 @@ const CASES: CaseDef[] = [
     {
         id: 'issue-4-grouped',
         label: '#4 grouped combo (2 bar series + crossing line)',
+        expectedLabels: 12,
         render: () => html`<${Chart} type="bar" animate="${false}" height="${260}"
             categories="${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']}"
             series="${[
@@ -265,6 +299,7 @@ const CASES: CaseDef[] = [
     {
         id: 'issue-4-tall-grouped',
         label: '#4 tall grouped bars near axis top (96 & 95) + crossing line',
+        expectedLabels: 12,
         render: () => html`<${Chart} type="bar" animate="${false}" height="${260}"
             categories="${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']}"
             series="${[
@@ -277,6 +312,7 @@ const CASES: CaseDef[] = [
     {
         id: 'issue-4-neg',
         label: '#4 negative bars with crossing line',
+        expectedLabels: 6,
         render: () => html`<${Chart} type="bar" animate="${false}" height="${260}"
             categories="${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']}"
             valueprefix="$" compact="${false}" decimals="${2}" ymin="${-600}" ymax="${200}"
@@ -289,6 +325,7 @@ const CASES: CaseDef[] = [
     {
         id: 'issue-3-rotated-short',
         label: 'short 150px chart with rotated categories and crossing line',
+        expectedLabels: 7,
         render: () => html`<${Chart} type="bar" animate="${false}" height="${150}" legend="${false}"
             categories="${['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']}"
             series="${[
@@ -324,6 +361,204 @@ const CASES: CaseDef[] = [
                 { name: 'Software', type: 'bar', data: [280, 340, 390, 410, 460] },
                 { name: 'Margin', type: 'line', axis: 'right', labels: false, data: [24, 31, 28, 36, 33] },
             ] as ChartSeries[]}" />`,
+    },
+    {
+        id: 'issue-12',
+        label: '#12 horizontal stacked bar with 50 long category names',
+        render: () => {
+            const templates = [
+                'Northern Region Customer Operations',
+                'Digital Channels & Growth Partnerships',
+                'Procurement Quality & Excellence Office',
+                'Enterprise Infrastructure Services',
+                'Regional Logistics & Fleet Dispatch',
+            ];
+            const cats = Array.from({ length: 50 }, (_, i) => `${templates[i % templates.length]} ${i + 1}`);
+            const s1 = Array.from({ length: 50 }, (_, i) => 50 + ((i * 37) % 550));
+            const s2 = Array.from({ length: 50 }, (_, i) => 20 + ((i * 29) % 300));
+            return html`<${Chart} type="stackedbar" horizontal animate="${false}" labels="${false}"
+                categories="${cats}"
+                series="${[
+                    { name: 'Completed', data: s1 },
+                    { name: 'Pending', data: s2 },
+                ]}" />`;
+        },
+        extra: (root) => {
+            const shown = [...root.querySelectorAll('.lm-chart-ycat')]
+                .map((el) => el.textContent?.trim() || '')
+                .filter(Boolean);
+            const ok = shown.length >= 2
+                && shown[0].endsWith(' 1')
+                && shown[shown.length - 1].endsWith(' 50');
+            return { ok, detail: { shownYcats: shown.length, first: shown[0], last: shown[shown.length - 1] } };
+        },
+    },
+    {
+        id: 'issue-13-weeks',
+        label: '#13 thinned 12 weekly categories keep first and last (W01..W12)',
+        render: () => html`<${Chart} type="bar" animate="${false}" height="${240}" labels="${false}"
+            categories="${Array.from({ length: 12 }, (_, i) => 'W' + String(i + 1).padStart(2, '0'))}"
+            series="${[{ name: 'Tasks', data: [40, 52, 48, 61, 55, 70, 64, 58, 72, 68, 75, 81] }]}" />`,
+        extra: (root) => {
+            const shown = [...root.querySelectorAll('.lm-chart-cat-label')]
+                .map((el) => el.textContent?.trim() || '')
+                .filter(Boolean);
+            const ok = shown.length >= 2 && shown[0] === 'W01' && shown[shown.length - 1] === 'W12';
+            return { ok, detail: { cats: shown } };
+        },
+    },
+    {
+        id: 'issue-13-months',
+        label: '#13 thinned 25 monthly categories keep first and last (Jan 24..Jan 26)',
+        render: () => {
+            const mos = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const cats = Array.from({ length: 25 }, (_, i) => `${mos[i % 12]} ${24 + Math.floor(i / 12)}`);
+            const data = Array.from({ length: 25 }, (_, i) => 100 + ((i * 23) % 90));
+            return html`<${Chart} type="line" animate="${false}" height="${240}" labels="${false}"
+                categories="${cats}"
+                series="${[{ name: 'Index', data }]}" />`;
+        },
+        extra: (root) => {
+            const shown = [...root.querySelectorAll('.lm-chart-cat-label')]
+                .map((el) => el.textContent?.trim() || '')
+                .filter(Boolean);
+            const ok = shown.length >= 2 && shown[0] === 'Jan 24' && shown[shown.length - 1] === 'Jan 26';
+            return { ok, detail: { cats: shown } };
+        },
+    },
+    {
+        id: 'issue-14',
+        label: '#14 combo chart with value labels on both bars and line',
+        expectedLabels: 24,
+        render: () => html`<${Chart} type="bar" animate="${false}" height="${260}"
+            categories="${Array.from({ length: 12 }, (_, i) => 'W' + String(i + 1).padStart(2, '0'))}"
+            series="${[
+                { name: 'Volume', type: 'bar', labels: true, data: [78, 45, 36, 29, 33, 19, 30, 46, 35, 30, 26, 5] },
+                { name: 'Score', type: 'line', axis: 'right', labels: true, data: [150, 190, 160, 104, 120, 158, 95, 60, 76, 110, 44, 70] },
+            ] as ChartSeries[]}" />`,
+        extra: checkComboLineHits,
+    },
+    {
+        id: 'issue-15-h',
+        label: '#15 horizontal grouped bar (13 teams x 2 series, height 240)',
+        expectedLabels: 26,
+        render: () => html`<${Chart} type="bar" horizontal animate="${false}" height="${240}" labels="${true}"
+            categories="${Array.from({ length: 13 }, (_, i) => 'Team ' + String.fromCharCode(65 + i))}"
+            series="${[
+                { name: 'Current', data: [3050, 2580, 510, 460, 430, 420, 340, 230, 105, 92, 50, 16, 12] },
+                { name: 'Prior', data: [2210, 1880, 375, 305, 315, 290, 250, 205, 78, 83, 34, 13, 10] },
+            ]}" />`,
+        extra: (root) => {
+            const shown = [...root.querySelectorAll('.lm-chart-ycat')].map((el) => el.textContent?.trim() || '').filter(Boolean);
+            return { ok: shown.length === 13, detail: { shownYcats: shown.length } };
+        },
+    },
+    {
+        id: 'issue-15-v',
+        label: '#15 vertical grouped bar (7 days x 3 series, thousands)',
+        expectedLabels: 21,
+        render: () => html`<${Chart} type="bar" animate="${false}" height="${260}" labels="${true}"
+            compact="${false}" thousands="${true}"
+            categories="${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']}"
+            series="${[
+                { name: 'North', data: [4870, 3920, 4150, 4620, 3780, 4410, 3290] },
+                { name: 'Central', data: [3410, 2890, 3120, 3650, 2940, 3580, 2410] },
+                { name: 'South', data: [1890, 1420, 1680, 1950, 1240, 1790, 1360] },
+            ]}" />`,
+    },
+    {
+        id: 'issue-16',
+        label: '#16 donut outside labels of small neighbouring slices',
+        expectedLabels: 4,
+        render: () => html`<${Chart} type="pie" innerradius="${0.6}" animate="${false}" height="${260}" labels="${true}"
+            series="${[{ data: [
+                { name: 'Delivered', value: 530 },
+                { name: 'Delayed', value: 31 },
+                { name: 'Returned', value: 12 },
+                { name: 'Lost', value: 4 },
+            ] }]}" />`,
+        extra: (root) => {
+            const olbls = [...root.querySelectorAll('.lm-chart-pie-olabel')].map((el) => el.textContent?.trim() || '');
+            const ok = olbls.some((t) => t.startsWith('Delivered'))
+                && olbls.some((t) => t.startsWith('Delayed'))
+                && olbls.some((t) => t.startsWith('Returned'));
+            return { ok, detail: { outsideLabels: olbls } };
+        },
+    },
+    {
+        id: 'sweep-stacked-narrow',
+        label: 'sweep: stackedbar with narrow/short segments never clips value labels',
+        expectedLabels: 24,
+        render: () => html`<${Chart} type="stackedbar" animate="${false}" height="${240}" labels="${true}"
+            compact="${false}" thousands="${true}"
+            categories="${Array.from({ length: 12 }, (_, i) => 'M' + (i + 1))}"
+            series="${[
+                { name: 'Core', data: [4200, 3800, 4100, 3900, 4400, 3700, 4050, 4300, 3600, 4150, 3950, 4500] },
+                { name: 'Addons', data: [1100, 950, 1200, 880, 1050, 990, 1150, 1020, 910, 1080, 940, 1250] },
+            ]}" />`,
+    },
+    {
+        id: 'sweep-line-dense',
+        label: 'sweep: dense line value labels never collide',
+        expectedLabels: 12,
+        render: () => html`<${Chart} type="line" animate="${false}" height="${220}" labels="${true}"
+            compact="${false}" thousands="${true}"
+            categories="${Array.from({ length: 12 }, (_, i) => 'W' + String(i + 1).padStart(2, '0'))}"
+            series="${[{ name: 'Visits', data: [1420, 1425, 1422, 1428, 1424, 1430, 1426, 1421, 1429, 1425, 1432, 1427] }]}" />`,
+    },
+    {
+        id: 'sweep-funnel',
+        label: 'sweep: funnel long stage names fit or sit outside cleanly',
+        expectedLabels: 5,
+        render: () => html`<${Chart} type="funnel" animate="${false}" height="${240}" labels="${true}"
+            series="${[{ data: [
+                { name: 'Site Visitors', value: 12400 },
+                { name: 'Product Views', value: 6800 },
+                { name: 'Cart Additions', value: 2400 },
+                { name: 'Checkout Starts', value: 920 },
+                { name: 'Completed Orders', value: 310 },
+            ] }]}" />`,
+    },
+    {
+        id: 'sweep-heatmap',
+        label: 'sweep: heatmap long row labels, many cols and cell values',
+        expectedLabels: 40,
+        render: () => html`<${Chart} type="heatmap" animate="${false}" height="${240}" labels="${true}"
+            categories="${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct']}"
+            series="${[
+                { name: 'North Region Ops', data: [120, 340, 250, 410, 390, 480, 510, 460, 320, 290] },
+                { name: 'South Region Ops', data: [90, 210, 180, 290, 310, 350, 390, 330, 240, 200] },
+                { name: 'East Region Ops', data: [140, 280, 220, 370, 340, 410, 440, 400, 280, 250] },
+                { name: 'West Region Ops', data: [110, 190, 160, 260, 280, 320, 360, 310, 220, 180] },
+            ]}" />`,
+    },
+    {
+        id: 'sweep-treemap',
+        label: 'sweep: treemap small tiles never clip to stubs',
+        expectedLabels: 8,
+        render: () => html`<${Chart} type="treemap" animate="${false}" height="${220}" labels="${true}"
+            series="${[{ data: [
+                { name: 'Cloud Compute', value: 480 },
+                { name: 'Object Storage', value: 260 },
+                { name: 'Managed Databases', value: 180 },
+                { name: 'Content Delivery', value: 95 },
+                { name: 'Monitoring Suite', value: 62 },
+                { name: 'Identity Access', value: 40 },
+                { name: 'Key Management', value: 24 },
+                { name: 'Audit Logging', value: 15 },
+            ] }]}" />`,
+    },
+    {
+        id: 'sweep-continuous-x',
+        label: 'sweep: continuous datetime x-axis thins ticks cleanly',
+        render: () => html`<${Chart} type="line" animate="${false}" height="${220}" labels="${false}"
+            xtype="datetime"
+            categories="${[
+                '2026-01-01', '2026-01-15', '2026-02-01', '2026-02-15',
+                '2026-03-01', '2026-03-15', '2026-04-01', '2026-04-15',
+                '2026-05-01', '2026-05-15', '2026-06-01', '2026-06-15',
+            ]}"
+            series="${[{ name: 'Users', data: [120, 135, 150, 142, 168, 175, 190, 184, 210, 225, 240, 255] }]}" />`,
     },
 ];
 
@@ -372,6 +607,12 @@ const collectTextBoxes = (chart: HTMLElement): TextBox[] => {
         range.selectNodeContents(node);
         const rect = range.getBoundingClientRect();
         if (rect.width < 0.5 || rect.height < 0.5) continue;
+        // Skip text scrolled partially or fully below a scrollable legend box (overflow-y: auto)
+        const legendBox = el.closest('.lm-chart-legend') as HTMLElement | null;
+        if (legendBox) {
+            const lr = legendBox.getBoundingClientRect();
+            if (rect.bottom > lr.bottom + 0.5 || rect.top < lr.top - 0.5) continue;
+        }
         // For rotated text (e.g. angled category labels), build the true
         // oriented quad from the element's local box + computed 2D matrix so
         // adjacent parallel rotated labels don't false-positive on AABB corners.
@@ -492,42 +733,58 @@ const run = async (): Promise<void> => {
                 }
             }
 
-            // Mechanical check: no text box crosses any bar it does not belong to
+            // Mechanical check: no text box covers another bar's value end (the edge
+            // showing that bar's value); lying over another bar's body is allowed.
             const barCrossings: string[] = [];
             const barEls = [...chart.querySelectorAll('.lm-chart-bar')] as HTMLElement[];
-            const barRects = barEls.map((el) => ({ el, poly: rectPoly(el.getBoundingClientRect()), r: el.getBoundingClientRect() }))
-                .filter((b) => b.r.width > 0.5 && b.r.height > 0.5);
+            const barRects = barEls.map((el) => ({
+                el,
+                r: el.getBoundingClientRect(),
+                horiz: el.getAttribute('data-orient') === 'h',
+                neg: el.getAttribute('data-neg') === 'true',
+                bg: parseRgba(getComputedStyle(el).backgroundColor),
+            })).filter((b) => b.r.width > 0.5 && b.r.height > 0.5);
             for (const b of boxes) {
                 const ownBar = b.el.closest('.lm-chart-bar');
                 for (const bar of barRects) {
                     if (bar.el === ownBar) continue;
                     const ox = Math.min(b.rect.right, bar.r.right) - Math.max(b.rect.left, bar.r.left);
                     const oy = Math.min(b.rect.bottom, bar.r.bottom) - Math.max(b.rect.top, bar.r.top);
-                    if (ox > 1.5 && oy > 1.5 && polysOverlap(b.poly, bar.poly, 1.5)) {
+                    const hitsEnd = bar.horiz
+                        ? oy > 1.5 && b.rect.left < (bar.neg ? bar.r.left : bar.r.right) + 1 && b.rect.right > (bar.neg ? bar.r.left : bar.r.right) - 1
+                        : ox > 1.5 && b.rect.top < (bar.neg ? bar.r.bottom : bar.r.top) + 1 && b.rect.bottom > (bar.neg ? bar.r.bottom : bar.r.top) - 1;
+                    if (hitsEnd) {
                         barCrossings.push(b.text);
                         break;
                     }
                 }
             }
 
-            // Mechanical check: every bar value label has readable WCAG contrast (>= 4.5)
-            // against what it actually sits on (failing if inside text spills past its bar)
+            // Mechanical check: every bar/point value label has readable contrast (>= 3.0)
+            // against what it actually sits on (failing if inside text spills past its bar,
+            // or if an unbacked outside label sits over a dark bar body)
             const lowContrast: Array<{ text: string; ratio: number }> = [];
             const chartBgRgba = parseRgba(getComputedStyle(chart).backgroundColor);
             const surfaceBg: [number, number, number] = chartBgRgba && chartBgRgba[3] > 0.5
                 ? [chartBgRgba[0], chartBgRgba[1], chartBgRgba[2]] : [255, 255, 255];
-            const barVals = [...chart.querySelectorAll('.lm-chart-bar .lm-chart-value')] as HTMLElement[];
-            for (const valEl of barVals) {
-                const vr = valEl.getBoundingClientRect();
+            const valEls = [...chart.querySelectorAll('.lm-chart-bar .lm-chart-value, .lm-chart-point-label')] as HTMLElement[];
+            for (const valEl of valEls) {
+                const range = document.createRange();
+                range.selectNodeContents(valEl);
+                const vr = range.getBoundingClientRect();
                 if (vr.width < 0.5 || vr.height < 0.5) continue;
                 const cs = getComputedStyle(valEl);
                 const fgRgba = parseRgba(cs.color);
                 if (!fgRgba) continue;
                 const fg: [number, number, number] = [fgRgba[0], fgRgba[1], fgRgba[2]];
                 const selfBg = parseRgba(cs.backgroundColor);
+                const strokeBg = cs.paintOrder.includes('stroke') && parseFloat(cs.webkitTextStrokeWidth || '0') >= 2
+                    ? parseRgba(cs.webkitTextStrokeColor) : null;
                 let ratio: number;
                 if (selfBg && selfBg[3] > 0.8) {
                     ratio = contrastRatio(fg, [selfBg[0], selfBg[1], selfBg[2]]);
+                } else if (strokeBg && strokeBg[3] > 0.8) {
+                    ratio = contrastRatio(fg, [strokeBg[0], strokeBg[1], strokeBg[2]]);
                 } else {
                     const ownBar = valEl.closest('.lm-chart-bar') as HTMLElement | null;
                     const isInside = valEl.getAttribute('data-inside') === 'true'
@@ -543,6 +800,14 @@ const run = async (): Promise<void> => {
                             : Math.min(contrastRatio(fg, barBg), contrastRatio(fg, surfaceBg));
                     } else {
                         ratio = contrastRatio(fg, surfaceBg);
+                        for (const bar of barRects) {
+                            if (bar.el === ownBar || !bar.bg || bar.bg[3] <= 0.5) continue;
+                            const ox = Math.min(vr.right, bar.r.right) - Math.max(vr.left, bar.r.left);
+                            const oy = Math.min(vr.bottom, bar.r.bottom) - Math.max(vr.top, bar.r.top);
+                            if (ox > 1.5 && oy > 1.5) {
+                                ratio = Math.min(ratio, contrastRatio(fg, [bar.bg[0], bar.bg[1], bar.bg[2]]));
+                            }
+                        }
                     }
                 }
                 if (ratio < 3.0) {
@@ -569,21 +834,47 @@ const run = async (): Promise<void> => {
             }
             const markerOk = maxMarkerDx <= 1.05;
 
+            // Count visible vs hidden value labels and clipped text stubs
+            const valLabelSel = '.lm-chart-value, .lm-chart-point-label, .lm-chart-pie-olabel, .lm-chart-funnel-label, .lm-chart-heat-cell > span, .lm-chart-treemap-name, .lm-chart-ohlc-val, .lm-chart-box-val, .lm-chart-range-val, .lm-chart-loll-val';
+            const visibleValLabels = [...chart.querySelectorAll(valLabelSel)].filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width > 0.5 && r.height > 0.5 && !!(el.textContent || '').trim();
+            }).length;
+            const hiddenLabels = c.expectedLabels != null ? Math.max(0, c.expectedLabels - visibleValLabels) : 0;
+
+            const clipped: string[] = [];
+            for (const b of boxes) {
+                const el = b.el;
+                const cs = getComputedStyle(el);
+                if (cs.overflowX === 'hidden' && el.scrollWidth > el.clientWidth + 1.5) {
+                    clipped.push(b.text);
+                } else if (el.parentElement) {
+                    const pcs = getComputedStyle(el.parentElement);
+                    if (pcs.overflowX === 'hidden' && el.parentElement.scrollWidth > el.parentElement.clientWidth + 1.5) {
+                        clipped.push(b.text);
+                    }
+                }
+            }
+
             const extra = c.extra ? c.extra(chart) : { ok: true, detail: {} };
             const ok = overlaps.length === 0
                 && outOfBounds.length === 0
                 && axisCrossings.length === 0
                 && barCrossings.length === 0
                 && lowContrast.length === 0
+                && clipped.length === 0
                 && markerOk
                 && extra.ok;
             log(`${c.id}@${w}`, ok, {
                 texts: boxes.length,
-                overlaps,
+                overlaps: overlaps.length,
+                overlapPairs: overlaps,
+                hiddenLabels,
                 outOfBounds,
                 axisCrossings,
                 barCrossings,
                 lowContrast,
+                clipped,
                 maxMarkerDx: Number(maxMarkerDx.toFixed(2)),
                 ...extra.detail,
             });

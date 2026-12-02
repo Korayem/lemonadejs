@@ -3,9 +3,18 @@
  * gauge, radialbar, polararea and funnel/pyramid.
  */
 import { css, html, type View } from 'lemonadejs';
-import { PALETTES, fillVar, showLabels, type Model, type NormPoint, type RenderCtx } from './model';
-import { R, annulus, f, kbKeydown, niceScale, polar, roundedRing, textOn, wedge } from './helpers';
-import { lineColor, markerStyle } from './cartesian';
+import { PALETTES, axisFontSpec, fillVar, showLabels, type Model, type NormPoint, type RenderCtx } from './model';
+import { DEFAULT_CHART_FONT, R, annulus, f, kbKeydown, measureTextWidth, niceScale, polar, roundedRing, textOn, tryPlaceBox, vbPlacer, wedge, type ObsBox } from './helpers';
+import { lineColor, markerStyle, wrappedLineCount } from './cartesian';
+
+/** Square-area viewBox placer for radial charts inside `.lm-chart-pie-area`. */
+const piePlacer = (m: Model, ctx: RenderCtx, em = 0.72, bold = false) => {
+    const box = ctx.metrics.value;
+    const area = box && box.plotW > 0 && box.plotH > 0 ? Math.min(box.plotW, box.plotH) : 0;
+    const padX = box && area > 0 ? Math.max(0, (box.w - area) / 2) : 0;
+    const sp = axisFontSpec(m.fonts, null, box ? box.fontSize : 16, box ? box.fontFamily : DEFAULT_CHART_FONT, undefined, em, bold);
+    return vbPlacer(area, area, 100, 100, sp.font, sp.px, area > 0 ? { l: -padX, t: -8, r: area + padX, b: area + 8 } : null);
+};
 
 /** Inline tip for the keyboard-active mark (the radial twin of the
  *  cartesian .lm-chart-kbtip; state-driven, survives rebuilds). */
@@ -118,18 +127,24 @@ export const radarChart = (m: Model, ctx: RenderCtx): View => {
         }
     });
     // category labels (HTML overlay, fixed px) unless raxis.labels is off
+    const putCat = piePlacer(m, ctx, 0.72);
     const labels = ra.labels ? Array.from({ length: cats }, (_, i) => {
         const [x, y] = at(i, RR + 8);
-        return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}"
-            >${m.categories[i] != null ? m.categories[i] : ''}</span>`;
+        const text = m.categories[i] != null ? String(m.categories[i]) : '';
+        if (!text || !putCat(text, x, y)) return false as const;
+        return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
     }) : [];
     // ring values up the 12-o'clock spoke (Highcharts yAxis labels):
     // raxis.ticks decides, else they come with the chart's value labels
     const showTicks = ra.ticks != null ? ra.ticks : m.labels;
+    const putTick = piePlacer(m, ctx, 0.62);
     const tickLabels = showTicks
-        ? Array.from({ length: nR }, (_, j) => j + 1).map((k) => html`<span class="lm-chart-radar-tickval"
-            style="${css({ left: '50.5%', top: (50 - (RR * k) / nR).toFixed(2) + '%' })}">${
-            ctx.fmt(ra.reverse ? hi - (span * k) / nR : lo + (span * k) / nR)}</span>`)
+        ? Array.from({ length: nR }, (_, j) => j + 1).map((k) => {
+            const y = 50 - (RR * k) / nR;
+            const text = ctx.fmt(ra.reverse ? hi - (span * k) / nR : lo + (span * k) / nR);
+            if (!putTick(text, 50.5, y, 'l')) return false as const;
+            return html`<span class="lm-chart-radar-tickval" style="${css({ left: '50.5%', top: y.toFixed(2) + '%' })}">${text}</span>`;
+        })
         : [];
 
     return html`<div class="lm-chart-pie-core">
@@ -179,9 +194,11 @@ export const radialbarChart = (m: Model, ctx: RenderCtx): View => {
             ? (n ? 'Chart, ' + n + ' points. Use arrow keys to explore.' : '')
             : (m.categories[kbi] != null ? m.categories[kbi] : '#' + kbi) + ': ' + kbVals(kbi) +
                 '. Point ' + (kbi + 1) + ' of ' + n + '.';
+        const putRadCat = piePlacer(m, ctx, 0.58, true);
+        const putRadTick = piePlacer(m, ctx, 0.65);
         for (let i = 0; i < n; i++) {
             const r = R0 - per * i - th / 2;
-            const cat = m.categories[i] != null ? m.categories[i] : '';
+            const cat = m.categories[i] != null ? String(m.categories[i]) : '';
             let acc = 0;
             for (const s of vis) {
                 const p = s.points[i];
@@ -201,16 +218,20 @@ export const radialbarChart = (m: Model, ctx: RenderCtx): View => {
                     onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}"
                     onclick="${() => ctx.fire(p, m.series.indexOf(s), i)}" />`);
             }
-            leads.push(html`<line class="lm-chart-radial-lead"
-                x1="${f(LABEL_X + 0.5)}" y1="${f(50 - r)}" x2="50" y2="${f(50 - r)}" />`);
-            catLabels.push(html`<span class="lm-chart-radial-cat"
-                style="${css({ left: LABEL_X + '%', top: (50 - r) + '%' })}">${cat}</span>`);
+            if (cat && putRadCat(cat, LABEL_X, 50 - r, 'r', 0)) {
+                leads.push(html`<line class="lm-chart-radial-lead"
+                    x1="${f(LABEL_X + 0.5)}" y1="${f(50 - r)}" x2="50" y2="${f(50 - r)}" />`);
+                catLabels.push(html`<span class="lm-chart-radial-cat"
+                    style="${css({ left: LABEL_X + '%', top: (50 - r) + '%' })}">${cat}</span>`);
+            }
         }
         const tickLabels = m.labels
             ? niceScale(0, peak).ticks.filter((t) => t >= 0 && t < hi - 1e-9).map((t) => {
                 const [x, y] = polar((t / hi) * 360, R0 + 5);
+                const text = ctx.fmt(t);
+                if (!putRadTick(text, x, y)) return false as const;
                 return html`<span class="lm-chart-radial-tick"
-                    style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${ctx.fmt(t)}</span>`;
+                    style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
             })
             : [];
         return html`<div class="lm-chart-pie-core">
@@ -326,11 +347,13 @@ export const polarareaChart = (m: Model, ctx: RenderCtx): View => {
                 onclick="${() => ctx.fire(e.p, 0, e.i)}" />`;
         return shape;
     });
+    const putPolar = piePlacer(m, ctx, 0.72);
     const labels = m.labels
         ? entries.map((e, k) => {
             const [x, y] = polar(((k + 0.5) * 360) / n, RMAX + 6);
-            return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}"
-                >${e.p.name || ctx.fmt(e.p.value)}</span>`;
+            const text = e.p.name || ctx.fmt(e.p.value);
+            if (!putPolar(text, x, y)) return false as const;
+            return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
         })
         : [];
     return html`<div class="lm-chart-pie-core">
@@ -386,10 +409,13 @@ export const gaugeChart = (m: Model, ctx: RenderCtx): View => {
         return html`<line class="lm-chart-gauge-tickline" data-major="${k % 8 === 0 ? 'true' : false}"
             x1="${x0.toFixed(2)}" y1="${y0.toFixed(2)}" x2="${x1.toFixed(2)}" y2="${y1.toFixed(2)}" />`;
     });
-    const tickLabels = scaleTicks.map((t) => {
-        const [x, y] = polar(angleOf(t), r + 8);
-        return html`<span class="lm-chart-gauge-tick" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${ctx.fmt(t)}</span>`;
-    });
+    const putGauge = piePlacer(m, ctx, 0.65);
+    const gPos = scaleTicks.map((t) => ({ text: ctx.fmt(t), xy: polar(angleOf(t), r + 8) }));
+    const gKeep = new Set<number>();
+    const gOrder = gPos.length > 1 ? [0, gPos.length - 1, ...gPos.map((_, i) => i).slice(1, -1)] : gPos.map((_, i) => i);
+    for (const i of gOrder) if (putGauge(gPos[i].text, gPos[i].xy[0], gPos[i].xy[1])) gKeep.add(i);
+    const tickLabels = gPos.map((g, i) => (gKeep.has(i)
+        ? html`<span class="lm-chart-gauge-tick" style="${css({ left: g.xy[0].toFixed(2) + '%', top: g.xy[1].toFixed(2) + '%' })}">${g.text}</span>` : false as const));
     const svg = hasBands
         ? html`<svg class="lm-chart-pie" viewBox="0 0 100 100" aria-hidden="true">
             ${bandEls}${minorTicks}
@@ -432,12 +458,46 @@ export const funnelChart = (m: Model, ctx: RenderCtx): View => {
             onmousemove="${(e: MouseEvent) => ctx.showTip(e, p.name || '', [{ name: '', value: ctx.fmt(p.value), color: palette[i] }])}"
             onmouseleave="${ctx.hideTip}" />`;
     });
+    const fBox = ctx.metrics.value;
+    const fW = fBox && fBox.plotW > 0 ? fBox.plotW : 0;
+    const fH = fBox && fBox.plotH > 0 ? fBox.plotH : 0;
+    const padX = fBox && fW > 0 ? Math.max(0, (fBox.w - fW) / 2 - 2) : 0;
+    const fsz = fBox ? fBox.fontSize : 16;
+    const fSp = axisFontSpec(m.fonts, null, fsz, fBox ? fBox.fontFamily : DEFAULT_CHART_FONT, undefined, 11 / fsz, true);
+    const fLh = Math.ceil(fSp.px * 1.25);
+    const fPlaced: ObsBox[] = [];
+    const fBounds: ObsBox | null = fW > 0 && fH > 0 ? { l: -padX, t: 0, r: fW + padX, b: fH } : null;
+    const rowH = fH > 0 ? fH / n : Infinity;
     const labels = pts.map((p, i) => {
-        // narrow segments → label outside to the right (dark), else centred (white)
-        const narrow = half(p.value) < 16;
-        return html`<div class="lm-chart-funnel-label" data-out="${narrow ? 'true' : false}"
-            style="${css({ top: ((i + 0.5) / n) * 100 + '%', left: narrow ? (50 + half(p.value) + 2) + '%' : '50%' })}"
-            >${(p.name ? p.name + ': ' : '') + ctx.fmt(p.value)}</div>`;
+        const text = (p.name ? p.name + ': ' : '') + ctx.fmt(p.value);
+        const hv = half(p.value);
+        const yPct = ((i + 0.5) / n) * 100;
+        const cy = (yPct / 100) * fH;
+        let out: string | false = hv < 16 ? 'true' : false;
+        let leftPct = out ? 50 + hv + 2 : 50;
+        let maxW = 0;
+        if (fBounds) {
+            const insideW = (((hv + half(i + 1 < pts.length ? pts[i + 1].value : p.value)) / 100) * fW) - 8;
+            const tw = measureTextWidth(text, fSp.font, fSp.px);
+            const rX = ((50 + hv + 2) / 100) * fW;
+            const lX = ((50 - hv - 2) / 100) * fW;
+            const sideW = fW + padX - rX;
+            const inH = hv >= 16 && insideW >= 32 ? wrappedLineCount(text, insideW, fSp.font, fSp.px, true) * fLh : Infinity;
+            const outH = sideW >= 32 ? wrappedLineCount(text, sideW, fSp.font, fSp.px, true) * fLh : Infinity;
+            const cands: Array<[string | false, number, number, number, number, number]> = [
+                [false, 50, fW / 2 - tw / 2, tw, hv >= 16 && tw <= insideW ? fLh : Infinity, 0],
+                ['true', 50 + hv + 2, rX, tw, fLh, 0],
+                ['l', 50 - hv - 2, lX - tw, tw, fLh, 0],
+                [false, 50, fW / 2 - insideW / 2, insideW, inH, Math.floor(insideW)],
+                ['true', 50 + hv + 2, rX, sideW, outH, Math.floor(sideW)],
+                ['l', 50 - hv - 2, lX - sideW, sideW, outH, Math.floor(sideW)],
+            ];
+            const hit = cands.find(([, , l, w, h]) => h <= rowH - 2 && tryPlaceBox(fPlaced, { l, t: cy - h / 2, r: l + w, b: cy + h / 2 }, fBounds, 1));
+            if (!hit) return false as const;
+            [out, leftPct, , , , maxW] = hit;
+        }
+        return html`<div class="lm-chart-funnel-label" data-out="${out}" data-wrap="${maxW ? 'true' : false}"
+            style="${css(maxW ? { top: yPct + '%', left: leftPct + '%', maxWidth: maxW + 'px' } : { top: yPct + '%', left: leftPct + '%' })}">${text}</div>`;
     });
     return html`<div class="lm-chart-pie-core">
         <div class="lm-chart-funnel">
@@ -568,37 +628,92 @@ export const pie = (m: Model, ctx: RenderCtx): View => {
     const insideLabels: View[] = [];
     const outsideLabels: View[] = [];
     const leaders: View[] = [];
+    const box = ctx.metrics.value;
+    const areaSize = box && box.plotW > 0 && box.plotH > 0 ? Math.min(box.plotW, box.plotH) : 0;
+    const valSpec = axisFontSpec(m.fonts, null, box ? box.fontSize : 16, box ? box.fontFamily : DEFAULT_CHART_FONT, undefined, 0.7, true);
+    const lhPx = Math.ceil(valSpec.px * 1.25);
+    const placedChips: ObsBox[] = [];
+    const outCands: Array<{ sl: Slice; side: -1 | 1; ax: number; ay: number; origBx: number; origBy: number; y: number; text: string; wPx: number }> = [];
     for (const r of rings) {
-        if (showLabels(r.ser, m)) {
-            // chips need room: a thin ring (several of them) goes without
-            const chips = r.rOut - r.rIn >= 9;
-            const labelR = r.rIn > 0 ? (r.rOut + r.rIn) / 2 : r.rOut * 0.62;
-            for (const sl of r.drawn) {
-                if (sl.frac < 0.015) continue; // invisible sliver: no label
-                const mid = (sl.start + sl.end) / 2;
-                const chip = chips && sl.frac >= 0.05;
-                if (chip) {
-                    const [lx, ly] = polar(mid, labelR);
-                    const darkSlice = textOn(sl.p.color) === '#ffffff';
-                    insideLabels.push(html`<span class="lm-chart-pie-label" style="${css({
-                        left: lx.toFixed(2) + '%',
-                        top: ly.toFixed(2) + '%',
-                        background: darkSlice ? '#1f2329' : '#ffffff',
-                        color: darkSlice ? '#ffffff' : '#333333',
-                    })}">${sl.percent + '%'}</span>`);
+        if (!showLabels(r.ser, m)) continue;
+        const chips = r.rOut - r.rIn >= 9;
+        const labelR = r.rIn > 0 ? (r.rOut + r.rIn) / 2 : r.rOut * 0.62;
+        for (const sl of r.drawn) {
+            if (sl.frac < 0.015) continue;
+            const mid = (sl.start + sl.end) / 2;
+            let chip = chips && sl.frac >= 0.05;
+            if (chip && areaSize > 0) {
+                const chipW = measureTextWidth(sl.percent + '%', valSpec.font, valSpec.px) + 14;
+                const chord = 2 * ((labelR / 100) * areaSize) * Math.sin(((Math.min(sl.end - sl.start, 180) * Math.PI) / 180) / 2);
+                const [lx, ly] = polar(mid, labelR);
+                const px = (lx / 100) * areaSize;
+                const py = (ly / 100) * areaSize;
+                if (chipW > chord + 4 || lhPx + 4 > ((r.rOut - r.rIn) / 100) * areaSize + 2
+                    || !tryPlaceBox(placedChips, { l: px - chipW / 2, t: py - (lhPx + 4) / 2, r: px + chipW / 2, b: py + (lhPx + 4) / 2 }, null, 2)) {
+                    chip = false;
                 }
-                if (r.si !== 0) continue;
-                const [ax, ay] = polar(mid, R - 1);   // connector start (slice edge)
-                const [bx, by] = polar(mid, R + 5);   // radial elbow
-                const side = bx < 50 ? -1 : 1;        // horizontal stub direction
-                const ex = bx + side * 3.5;
-                leaders.push(html`<polyline class="lm-chart-leader"
-                    points="${ax.toFixed(2)},${ay.toFixed(2)} ${bx.toFixed(2)},${by.toFixed(2)} ${ex.toFixed(2)},${by.toFixed(2)}" />`);
-                outsideLabels.push(html`<span class="lm-chart-pie-olabel" data-side="${side < 0 ? 'l' : 'r'}"
-                    style="${css({ left: (ex + side).toFixed(2) + '%', top: by.toFixed(2) + '%' })}"
-                    >${(sl.p.name || ctx.fmt(sl.p.value)) + (chip ? '' : ' · ' + sl.percent + '%')}</span>`);
             }
+            if (chip) {
+                const [lx, ly] = polar(mid, labelR);
+                const darkSlice = textOn(sl.p.color) === '#ffffff';
+                insideLabels.push(html`<span class="lm-chart-pie-label" style="${css({
+                    left: lx.toFixed(2) + '%', top: ly.toFixed(2) + '%',
+                    background: darkSlice ? '#1f2329' : '#ffffff', color: darkSlice ? '#ffffff' : '#333333',
+                })}">${sl.percent + '%'}</span>`);
+            }
+            if (r.si !== 0) continue;
+            const [ax, ay] = polar(mid, R - 1);
+            const [bx, by] = polar(mid, R + 5);
+            const text = (sl.p.name || ctx.fmt(sl.p.value)) + (chip ? '' : ' · ' + sl.percent + '%');
+            outCands.push({ sl, side: bx < 50 ? -1 : 1, ax, ay, origBx: bx, origBy: by, y: by, text, wPx: measureTextWidth(text, valSpec.font, valSpec.px) });
         }
+    }
+    // Spread outside labels along each side so small neighbouring slices clear
+    // each other and stay inside chart bounds (#16); keep non-colliding sides as-is.
+    const lhVb = areaSize > 0 ? ((lhPx + 3) / areaSize) * 100 : 0;
+    const minY = areaSize > 0 ? Math.max(4, ((lhPx / 2 + 1) / areaSize) * 100) : -Infinity;
+    const maxY = areaSize > 0 ? 100 - minY : Infinity;
+    const sidePadPx = box && areaSize > 0 ? Math.max(0, (box.w - areaSize) / 2) : Infinity;
+    const resolved = new Map<(typeof outCands)[number], { bx: number; y: number; ex: number }>();
+    for (const side of [-1, 1] as const) {
+        let items = outCands.filter((c) => c.side === side).sort((a, b) => a.origBy - b.origBy);
+        if (!items.length) continue;
+        const avail = (e: number): number => sidePadPx + ((side < 0 ? e - 1 : 100 - (e + 1)) / 100) * areaSize - 2;
+        const needsRelax = areaSize > 0 && !items.every((c, i) => c.origBy >= minY && c.origBy <= maxY && (i === 0 || c.origBy - items[i - 1].origBy >= lhVb));
+        if (needsRelax) {
+            const relax = (list: typeof items): boolean => {
+                for (const c of list) c.y = Math.max(minY, Math.min(maxY, c.origBy));
+                for (let i = 1; i < list.length; i++) list[i].y = Math.max(list[i].y, list[i - 1].y + lhVb);
+                if (list[list.length - 1].y > maxY) {
+                    list[list.length - 1].y = maxY;
+                    for (let i = list.length - 2; i >= 0; i--) list[i].y = Math.min(list[i].y, list[i + 1].y - lhVb);
+                }
+                return list[0].y >= minY - 0.1;
+            };
+            while (items.length > 1 && !relax(items)) {
+                const minF = Math.min(...items.map((c) => c.sl.frac));
+                items = items.filter((c, i) => i !== items.findIndex((x) => x.sl.frac === minF));
+            }
+            relax(items);
+        }
+        for (const c of items) {
+            const elbowX = (rad: number): number => {
+                const dx = Math.sqrt(Math.max(0, rad * rad - (c.y - 50) ** 2));
+                return side > 0 ? Math.max(c.origBx, 50 + dx) : Math.min(c.origBx, 50 - dx);
+            };
+            let bx = needsRelax && Math.abs(c.y - c.origBy) >= 0.2 ? elbowX(R + 4) : c.origBx;
+            let ex = bx + side * 3.5;
+            if (areaSize > 0 && c.wPx > avail(ex)) { bx = elbowX(R + 2); ex = bx + side * 1.5; }
+            if (areaSize <= 0 || c.wPx <= avail(ex)) resolved.set(c, { bx, y: c.y, ex });
+        }
+    }
+    for (const c of outCands) {
+        const pos = resolved.get(c);
+        if (!pos) continue;
+        leaders.push(html`<polyline class="lm-chart-leader"
+            points="${c.ax.toFixed(2)},${c.ay.toFixed(2)} ${pos.bx.toFixed(2)},${pos.y.toFixed(2)} ${pos.ex.toFixed(2)},${pos.y.toFixed(2)}" />`);
+        outsideLabels.push(html`<span class="lm-chart-pie-olabel" data-side="${c.side < 0 ? 'l' : 'r'}"
+            style="${css({ left: (pos.ex + c.side).toFixed(2) + '%', top: pos.y.toFixed(2) + '%' })}">${c.text}</span>`);
     }
 
     // Donut centre shows the total (one ring only: with several, whose?)

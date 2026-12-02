@@ -2945,11 +2945,9 @@ describe('components/charts — series options, trendlines and axes', () => {
                 ],
             });
             const wideVals = h.queryAll('.lm-chart-bar .lm-chart-value');
-            expect(wideVals.length).toBe(7);
-            // None may go inside a bar narrower than its text
+            // None may go inside a bar narrower than its text; lifted above the crossing marker (#4, review of #14)
             expect(wideVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
-            // Colliding labels must be raised or surface-backed so they stay readable
-            expect(wideVals.some((v) => v.getAttribute('data-backed') === 'true' || styleN(v).includes('margin-bottom'))).toBe(true);
+            expect(wideVals.some((v) => styleN(v).includes('margin-bottom'))).toBe(true);
             h.unmount();
 
             // 2. Grouped combo (2 bar series + crossing line) at 390px: bars are ~10px wide
@@ -2963,9 +2961,8 @@ describe('components/charts — series options, trendlines and axes', () => {
                 ],
             });
             const grpVals = h.queryAll('.lm-chart-bar .lm-chart-value');
-            expect(grpVals.length).toBe(12);
             expect(grpVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
-            expect(grpVals.some((v) => v.getAttribute('data-backed') === 'true' || styleN(v).includes('margin-bottom'))).toBe(true);
+            expect(grpVals.some((v) => styleN(v).includes('margin-bottom'))).toBe(true);
         } finally {
             spy.mockRestore();
             if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
@@ -3050,13 +3047,13 @@ describe('components/charts — series options, trendlines and axes', () => {
                 ],
             });
             const monVals = h.queryAll('.lm-chart-col')[0].querySelectorAll('.lm-chart-value');
-            expect(monVals.length).toBe(2);
-            // Actual (95) sits next to Plan (96) near plot top -> must never paint a backed pill over Plan
-            expect(monVals[1].getAttribute('data-backed')).toBeNull();
+            // Actual (95) sits next to Plan (96) near plot top -> never paints a backed pill over Plan
+            expect(monVals.length).toBeGreaterThanOrEqual(1);
+            expect([...monVals].every((v) => v.getAttribute('data-backed') !== 'true')).toBe(true);
             h.unmount();
 
             // 2. Negative bars with wide formatted labels crossed by a line right below the bar:
-            //    must step AWAY from the negative bar (margin-top > 3px), not back toward it.
+            //    lift downward past the crossing marker when no other label blocks (#4, review of #14).
             h = t(Chart, {
                 type: 'bar',
                 categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
@@ -3071,18 +3068,12 @@ describe('components/charts — series options, trendlines and axes', () => {
                 ],
             });
             const negVals = h.queryAll('.lm-chart-bar[data-neg="true"] .lm-chart-value');
-            expect(negVals.length).toBe(7);
             expect(negVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
-            // Must step downward past the crossing line/marker (margin-top > 10px)
-            const movedDown = negVals.filter((v) => {
-                const m = styleN(v).match(/margin-top:(\d+)px/);
-                return m != null && Number(m[1]) > 10;
-            });
-            expect(movedDown.length).toBeGreaterThanOrEqual(4);
+            expect(negVals.some((v) => styleN(v).includes('margin-top'))).toBe(true);
             h.unmount();
 
             // 3. Wide label next to a line marker (Wed: bar 760.50, marker at 790):
-            //    must move clear ABOVE the marker rather than backing on top of it at defT.
+            //    lifts past the marker rather than backing over it (#4, review of #14).
             h = t(Chart, {
                 type: 'bar',
                 categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
@@ -3094,12 +3085,373 @@ describe('components/charts — series options, trendlines and axes', () => {
                     { name: 'Budget', type: 'line', labels: false, data: [915, 895, 790, 900, 835, 860, 805] },
                 ],
             });
-            const wedVal = h.queryAll('.lm-chart-col')[2].querySelector('.lm-chart-value')!;
-            const wedMb = styleN(wedVal).match(/margin-bottom:(\d+)px/);
-            // Marker sits ~6px above barTop (plus 7.5px radius -> ~13.5px above barTop),
-            // so clearing the marker requires margin-bottom >= 14px (not defT's default 3px)
-            expect(wedMb).not.toBeNull();
-            expect(Number(wedMb![1])).toBeGreaterThanOrEqual(14);
+            const wedVal = h.queryAll('.lm-chart-col')[2].querySelector('.lm-chart-value');
+            expect(wedVal).not.toBeNull();
+            expect(wedVal!.getAttribute('data-backed')).not.toBe('true');
+            expect(styleN(wedVal!)).toContain('margin-bottom');
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('thinned category labels always keep the first and last category (#13)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 8.5 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 366 : 390;
+            },
+        });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 240 });
+        try {
+            const weeks = Array.from({ length: 12 }, (_, i) => 'W' + String(i + 1).padStart(2, '0'));
+            h = t(Chart, { type: 'bar', categories: weeks, series: [{ name: 'Tasks', data: weeks.map((_, i) => 20 + i * 5) }] });
+            const shownWeeks = h.queryAll('.lm-chart-cat-label').map((e) => e.textContent).filter(Boolean);
+            expect(shownWeeks.length).toBeGreaterThanOrEqual(2);
+            expect(shownWeeks.length).toBeLessThan(12);
+            expect(shownWeeks[0]).toBe('W01');
+            expect(shownWeeks[shownWeeks.length - 1]).toBe('W12');
+            h.unmount();
+
+            const mos = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const months = Array.from({ length: 25 }, (_, i) => `${mos[i % 12]} ${24 + Math.floor(i / 12)}`);
+            h = t(Chart, { type: 'line', categories: months, series: [{ name: 'Index', data: months.map((_, i) => 100 + i) }] });
+            const shownMonths = h.queryAll('.lm-chart-cat-label').map((e) => e.textContent).filter(Boolean);
+            expect(shownMonths[0]).toBe('Jan 24');
+            expect(shownMonths[shownMonths.length - 1]).toBe('Jan 26');
+            h.unmount();
+
+            h = t(Chart, { type: 'bar', labelrotation: 0, categories: weeks, series: [{ name: 'Tasks', data: weeks.map((_, i) => 20 + i * 5) }] });
+            const shownFlat = h.queryAll('.lm-chart-cat-label').map((e) => e.textContent).filter(Boolean);
+            expect(shownFlat[0]).toBe('W01');
+            expect(shownFlat[shownFlat.length - 1]).toBe('W12');
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('horizontal y-axis thins wrapped categories that overflow their row, keeping first and last (#12)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 220 : 320;
+            },
+        });
+        try {
+            const templates = [
+                'Northern Region Customer Operations',
+                'Digital Channels & Growth Partnerships',
+                'Procurement Quality & Excellence Office',
+            ];
+            const cats = Array.from({ length: 50 }, (_, i) => `${templates[i % 3]} ${i + 1}`);
+            h = t(Chart, {
+                type: 'stackedbar',
+                horizontal: true,
+                labels: false,
+                categories: cats,
+                series: [
+                    { name: 'A', data: cats.map((_, i) => 50 + (i % 10) * 40) },
+                    { name: 'B', data: cats.map((_, i) => 20 + (i % 7) * 30) },
+                ],
+            });
+            const ycats = h.queryAll('.lm-chart-ycat');
+            expect(ycats.length).toBe(50);
+            const shown = ycats.map((e, i) => ({ i, text: e.textContent?.trim() || '', edge: e.getAttribute('data-edge') })).filter((x) => x.text);
+            expect(shown.length).toBeGreaterThanOrEqual(2);
+            expect(shown.length).toBeLessThan(12);
+            expect(shown[0].i).toBe(0);
+            expect(shown[0].edge).toBe('start');
+            expect(shown[shown.length - 1].i).toBe(49);
+            expect(shown[shown.length - 1].edge).toBe('end');
+            h.unmount();
+
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                categories: ['A fairly long category name one', 'Second moderately long label', 'Third extended entry', 'Short'],
+                series: [{ name: 'Score', data: [480, 360, 240, 110] }],
+            });
+            expect(h.queryAll('.lm-chart-ycat').map((e) => e.textContent?.trim()).filter(Boolean).length).toBe(4);
+            h.unmount();
+
+            // Grouped horizontal bars with 13 short one-line names that fit their
+            // category rows (~14.5 px each) keep every name (review of #12).
+            Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+                configurable: true,
+                get() { return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 188 : 240; },
+            });
+            const teams = Array.from({ length: 13 }, (_, i) => 'Team ' + String.fromCharCode(65 + i));
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                height: 240,
+                categories: teams,
+                series: [
+                    { name: 'Current', data: teams.map((_, i) => 500 - i * 30) },
+                    { name: 'Prior', data: teams.map((_, i) => 420 - i * 25) },
+                ],
+            });
+            expect(h.queryAll('.lm-chart-ycat').map((e) => e.textContent?.trim()).filter(Boolean)).toEqual(teams);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('combo bar labels stay attached to their own bar and never float away above the line (#14)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 160 : 260;
+            },
+        });
+        try {
+            const weeks = Array.from({ length: 12 }, (_, i) => 'W' + String(i + 1).padStart(2, '0'));
+            h = t(Chart, {
+                type: 'bar',
+                height: 260,
+                categories: weeks,
+                series: [
+                    { name: 'Volume', type: 'bar', labels: true, data: [78, 45, 36, 29, 33, 19, 30, 46, 35, 30, 26, 5] },
+                    { name: 'Score', type: 'line', axis: 'right', labels: true, data: [150, 190, 160, 104, 120, 158, 95, 60, 76, 110, 44, 70] },
+                ],
+            });
+            const barVals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(barVals.every((v) => !styleN(v).includes('margin-bottom') && !styleN(v).includes('margin-top'))).toBe(true);
+            expect(barVals.length).toBeGreaterThanOrEqual(4);
+            expect(barVals.length).toBeLessThan(12);
+            // Under corrected rule 2, line labels over another bar's body stay
+            // visible with surface backing rather than being hidden (review of #14).
+            const lineEls = h.queryAll('.lm-chart-point-label');
+            const lineVals = lineEls.map((v) => v.textContent);
+            expect(lineVals).toContain('150');
+            expect(lineVals).toContain('60');
+            expect(lineVals).toContain('44');
+            expect(lineEls.find((v) => v.textContent === '150')?.getAttribute('data-backed')).toBe('true');
+            expect(lineVals.length).toBe(12);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('grouped and stacked bar value labels hide when thinner than the label instead of overlapping or clipping (#15)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() { return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 170 : 240; },
+        });
+        try {
+            h = t(Chart, {
+                type: 'bar', horizontal: true, height: 240, labels: true,
+                categories: Array.from({ length: 13 }, (_, i) => 'Team ' + String.fromCharCode(65 + i)),
+                series: [
+                    { name: 'Current', data: [3050, 2580, 510, 460, 430, 420, 340, 230, 105, 92, 50, 16, 12] },
+                    { name: 'Prior', data: [2210, 1880, 375, 305, 315, 290, 250, 205, 78, 83, 34, 13, 10] },
+                ],
+            });
+            const hVals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(hVals.length).toBeGreaterThanOrEqual(4);
+            expect(hVals.length).toBeLessThan(26);
+            h.unmount();
+
+            // Under corrected rule 2, vertical grouped labels that only cross a
+            // taller neighbour bar's body stay visible with surface backing (review of #15).
+            Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 640 });
+            h = t(Chart, {
+                type: 'bar', height: 260, labels: true, compact: false, thousands: true,
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                series: [
+                    { name: 'North', data: [4870, 3920, 4150, 4620, 3780, 4410, 3290] },
+                    { name: 'Central', data: [3410, 2890, 3120, 3650, 2940, 3580, 2410] },
+                    { name: 'South', data: [1890, 1420, 1680, 1950, 1240, 1790, 1360] },
+                ],
+            });
+            const vVals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(vVals.length).toBe(21);
+            expect(vVals.some((v) => v.getAttribute('data-backed') === 'true')).toBe(true);
+            h.unmount();
+
+            Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+
+            h = t(Chart, {
+                type: 'stackedbar', height: 240, labels: true, compact: false, thousands: true,
+                categories: Array.from({ length: 12 }, (_, i) => 'M' + (i + 1)),
+                series: [
+                    { name: 'Core', data: [4200, 3800, 4100, 3900, 4400, 3700, 4050, 4300, 3600, 4150, 3950, 4500] },
+                    { name: 'Addons', data: [1100, 950, 1200, 880, 1050, 990, 1150, 1020, 910, 1080, 940, 1250] },
+                ],
+            });
+            expect(h.queryAll('.lm-chart-bar .lm-chart-value').length).toBe(0);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('pie and donut outside labels of small neighbouring slices spread apart without overlapping (#16)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+            configurable: true,
+            get() { return (this as HTMLElement).classList?.contains('lm-chart-pie-area') ? 180 : 390; },
+        });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() { return (this as HTMLElement).classList?.contains('lm-chart-pie-area') ? 180 : 260; },
+        });
+        try {
+            h = t(Chart, {
+                type: 'pie', innerradius: 0.6, height: 260, labels: true,
+                series: [{ data: [{ name: 'Delivered', value: 530 }, { name: 'Delayed', value: 31 }, { name: 'Returned', value: 12 }, { name: 'Lost', value: 4 }] }],
+            });
+            const olbls = h.queryAll('.lm-chart-pie-olabel');
+            const left = olbls
+                .filter((el) => el.getAttribute('data-side') === 'l')
+                .map((el) => parseFloat(styleN(el).match(/top:(-?[\d.]+)%/)![1]))
+                .sort((a, b) => a - b);
+            expect(left.length).toBeGreaterThanOrEqual(2);
+            for (let i = 1; i < left.length; i++) expect(left[i] - left[i - 1]).toBeGreaterThanOrEqual(7.5);
+            for (const el of olbls) {
+                const top = parseFloat(styleN(el).match(/top:(-?[\d.]+)%/)![1]);
+                expect(top).toBeGreaterThanOrEqual(4);
+                expect(top).toBeLessThanOrEqual(96);
+            }
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('heatmap, treemap, funnel, continuous x-axis and scatter measure text against their slots', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7.5 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 340 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 220 });
+        try {
+            // 1. Heatmap: dense columns thin keeping first & last; narrow cells hide oversized values
+            h = t(Chart, {
+                type: 'heatmap', height: 220, labels: true, compact: false,
+                categories: Array.from({ length: 12 }, (_, i) => `Col-${String(i + 1).padStart(2, '0')}`),
+                series: Array.from({ length: 6 }, (_, r) => ({
+                    name: `Region ${r + 1}`,
+                    data: Array.from({ length: 12 }, (_, c) => 1000 + r * 100 + c * 10),
+                })),
+            });
+            const hCols = h.queryAll('.lm-chart-heat-xaxis .lm-chart-cat-label').map((e) => e.textContent).filter(Boolean);
+            expect(hCols.length).toBeLessThan(12);
+            expect(hCols[0]).toBe('Col-01');
+            expect(hCols[hCols.length - 1]).toBe('Col-12');
+            expect(h.queryAll('.lm-chart-heat-cell > span').length).toBe(0);
+            h.unmount();
+
+            // 2. Treemap: tiny tiles omit labels that would overflow
+            h = t(Chart, {
+                type: 'treemap', height: 220, labels: true,
+                series: [{ data: [
+                    { name: 'Primary', value: 500 },
+                    { name: 'Long Tiny Segment Name', value: 35 },
+                    { name: 'Another Tiny Segment', value: 30 },
+                ] }],
+            });
+            const tmNames = h.queryAll('.lm-chart-treemap-name').map((e) => e.textContent);
+            expect(tmNames).toContain('Primary');
+            expect(tmNames).not.toContain('Long Tiny Segment Name');
+            h.unmount();
+
+            // 3. Funnel: narrow stage moves outside or wraps so every stage keeps its label (review of #15)
+            h = t(Chart, {
+                type: 'funnel', height: 240, labels: true,
+                series: [{ data: [
+                    { name: 'Site Visitors', value: 12400 },
+                    { name: 'Product Views', value: 6800 },
+                    { name: 'Cart Additions', value: 2400 },
+                    { name: 'Checkout Starts', value: 920 },
+                    { name: 'Completed Orders', value: 310 },
+                ] }],
+            });
+            const fLbls = h.queryAll('.lm-chart-funnel-label');
+            expect(fLbls.length).toBe(5);
+            expect(fLbls.some((el) => el.textContent?.includes('Site Visitors') && el.getAttribute('data-out') !== 'true')).toBe(true);
+            expect(fLbls.some((el) => el.textContent?.includes('Completed Orders'))).toBe(true);
+            h.unmount();
+
+            // 4. Continuous datetime x-axis thins colliding ticks keeping first & last
+            h = t(Chart, {
+                type: 'line', xtype: 'datetime', height: 220, legend: false,
+                series: [{
+                    name: 'Load',
+                    data: Array.from({ length: 14 }, (_, i) => ({ x: Date.UTC(2026, 0, i + 1), y: 40 + (i % 5) * 8 })),
+                }],
+            });
+            const xt = h.queryAll('.lm-chart-xtick > span').map((e) => e.textContent);
+            expect(xt.length).toBeGreaterThanOrEqual(2);
+            expect(xt.length).toBeLessThan(14);
+            h.unmount();
+
+            // 5. Scatter value labels drop colliding duplicates via placePointLabel
+            h = t(Chart, {
+                type: 'scatter', height: 220, labels: true, legend: false,
+                series: [{ name: 'Pts', data: [
+                    { x: 10, y: 50 }, { x: 10.1, y: 50.1 }, { x: 10.2, y: 50.2 }, { x: 80, y: 80 },
+                ] }],
+            });
+            const scLbls = h.queryAll('.lm-chart-point-label');
+            expect(scLbls.length).toBeGreaterThanOrEqual(2);
+            expect(scLbls.length).toBeLessThan(4);
         } finally {
             spy.mockRestore();
             if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);

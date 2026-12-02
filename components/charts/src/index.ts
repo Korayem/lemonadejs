@@ -69,7 +69,12 @@
  * `'polynomial'` (`order`) or `'movingAverage'` (`period`), as a type or
  * `{ type, order?, period?, color?, dashed?, width? }`. Any series takes
  * `labels` (its value labels, overriding the chart `labels`; unset =
- * follow the chart).
+ * follow the chart). Value labels stay attached to their own mark—at its
+ * outside edge, inside when it fits, lifted the shortest distance past a
+ * crossing line or marker (never past another label), or on a leader line
+ * spread along the side for pies—with a surface halo where a line path or
+ * another bar's body crosses them, and hide rather than cover another
+ * label, a marker or another bar's end.
  *
  * A waterfall styles its bars by kind: `positive` (the increases),
  * `negative` and `total` on the series, each `{ color, border: { color,
@@ -491,9 +496,14 @@ export const Charts = component('charts', {
         const fontFamily = (cs && cs.fontFamily) || DEFAULT_CHART_FONT;
         const plot = el.querySelector('.lm-chart-plot') as HTMLElement | null;
         const harea = el.querySelector('.lm-chart-harea') as HTMLElement | null;
+        const alt = !plot && !harea
+            ? el.querySelector('.lm-chart-pie-area, .lm-chart-funnel, .lm-chart-treemap, .lm-chart-icicle, .lm-chart-heat, .lm-chart-flow') as HTMLElement | null
+            : null;
         const plotW = harea && harea.clientWidth > 0 ? harea.clientWidth
-            : plot && plot.clientWidth > 0 ? plot.clientWidth : w;
-        const plotH = plot && plot.clientHeight > 0 ? plot.clientHeight : h;
+            : plot && plot.clientWidth > 0 ? plot.clientWidth
+                : alt && alt.clientWidth > 0 ? alt.clientWidth : w;
+        const plotH = plot && plot.clientHeight > 0 ? plot.clientHeight
+            : alt && alt.clientHeight > 0 ? alt.clientHeight : h;
         return { w, h, plotW, plotH, fontSize, fontFamily };
     };
     const metricsChanged = (a: ChartMetrics | null, b: ChartMetrics): boolean => !a

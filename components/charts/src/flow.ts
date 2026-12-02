@@ -6,8 +6,8 @@
  *   - chord / dependency wheel: nodes on a circle, ribbons between them
  */
 import { css, html, type View } from 'lemonadejs';
-import type { Model, NormPoint, RenderCtx } from './model';
-import { kbKeydown, polar, sector } from './helpers';
+import { axisFontSpec, type Model, type NormPoint, type RenderCtx } from './model';
+import { DEFAULT_CHART_FONT, kbKeydown, measureMaxWidth, polar, sector, thinTickMask, vbPlacer } from './helpers';
 
 const f2 = (n: number): string => n.toFixed(2);
 
@@ -137,11 +137,16 @@ export const sankeyChart = (m: Model, ctx: RenderCtx): View => {
             onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}" />`;
     });
     // labels: to the right of the node, except the last column (left side)
+    const sBox = ctx.metrics.value;
+    const sSp = axisFontSpec(m.fonts, null, sBox ? sBox.fontSize : 16, sBox ? sBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.72);
+    const putSankey = vbPlacer(sBox ? sBox.plotW : 0, sBox ? sBox.plotH : 0, 100, 100, sSp.font, sSp.px);
     const labels = m.labels ? nodes.map((n, i) => {
         const last = depth[i] === maxD && maxD > 0;
+        const lx = X(depth[i]) + (last ? -0.8 : nodeW + 0.8);
+        const ly = top[i] + hgt[i] / 2;
+        if (!putSankey(n.name, lx, ly, last ? 'r' : 'l')) return false as const;
         return html`<span class="lm-chart-sankey-label" data-side="${last ? 'l' : 'r'}"
-            style="${css({ left: (X(depth[i]) + (last ? -0.8 : nodeW + 0.8)) + '%', top: (top[i] + hgt[i] / 2) + '%' })}"
-            >${n.name}</span>`;
+            style="${css({ left: lx + '%', top: ly + '%' })}">${n.name}</span>`;
     }) : [];
 
     return html`<div class="lm-chart-flow" tabindex="${links.length ? '0' : false}"
@@ -227,12 +232,19 @@ export const arcChart = (m: Model, ctx: RenderCtx): View => {
     });
 
     // vertical labels in their own row: each starts just under its dot
+    const aBox = ctx.metrics.value;
+    const aSp = axisFontSpec(m.fonts, null, aBox ? aBox.fontSize : 16, aBox ? aBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.68);
     const maxLen = nodes.reduce((mx, n) => Math.max(mx, n.name.length), 0);
+    const maxW = Math.max(maxLen * 6.2, measureMaxWidth(nodes.map((n) => n.name), aSp.font, aSp.px));
     const maxR = nodes.reduce((mx, _, i) => Math.max(mx, rPx(i)), 0);
-    const rowH = m.labels ? Math.round(Math.min(110, maxR + 10 + maxLen * 6.2)) : Math.ceil(maxR + 2);
-    const labels = m.labels ? nodes.map((n, i) => html`<span class="lm-chart-arc-label"
+    const rowH = m.labels ? Math.round(Math.min(110, maxR + 10 + maxW)) : Math.ceil(maxR + 2);
+    const aAvail = aBox && aBox.plotW > 0 ? aBox.plotW * 0.92 : 0;
+    const aMask = m.labels && aAvail > 0 && N > 1
+        ? thinTickMask(nodes.map(() => Math.ceil(aSp.px * 1.25)), aAvail, 2, -1, 'edge')
+        : nodes.map(() => true);
+    const labels = m.labels ? nodes.map((n, i) => (aMask[i] ? html`<span class="lm-chart-arc-label"
         style="${css({ left: xOf(i) + '%', top: (rPx(i) + 4) + 'px', maxHeight: (rowH - rPx(i) - 6) + 'px' })}"
-        data-on="${hover === n.name ? 'true' : false}">${n.name}</span>`) : [];
+        data-on="${hover === n.name ? 'true' : false}">${n.name}</span>` : false as const)) : [];
 
     return html`<div class="lm-chart-flow lm-chart-arcflow" tabindex="${links.length ? '0' : false}"
         role="${links.length ? 'application' : false}"
@@ -301,10 +313,15 @@ export const chordChart = (m: Model, ctx: RenderCtx): View => {
             onclick="${() => ctx.fire(e.p, 0, e.i)}" />`;
     });
 
+    const cBox = ctx.metrics.value;
+    const cArea = cBox && cBox.plotW > 0 && cBox.plotH > 0 ? Math.min(cBox.plotW, cBox.plotH) : 0;
+    const cPad = cBox && cArea > 0 ? Math.max(0, (cBox.w - cArea) / 2) : 0;
+    const cSp = axisFontSpec(m.fonts, null, cBox ? cBox.fontSize : 16, cBox ? cBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.72);
+    const putChord = vbPlacer(cArea, cArea, 100, 100, cSp.font, cSp.px, cArea > 0 ? { l: -cPad, t: -8, r: cArea + cPad, b: cArea + 8 } : null);
     const labels = m.labels ? nodes.map((n, i) => {
         const [x, y] = polar((a0[i] + a1[i]) / 2, RO + 4);
-        return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}"
-            >${n.name}</span>`;
+        if (!putChord(n.name, x, y)) return false as const;
+        return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${n.name}</span>`;
     }) : [];
 
     return html`<div class="lm-chart-pie-core">

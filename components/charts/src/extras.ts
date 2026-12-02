@@ -4,8 +4,8 @@
  */
 import { css, html, type View } from 'lemonadejs';
 import { PALETTES, axisFontSpec, isStrokeMarker, markerStroke, showLabels, type Model, type NormPoint, type NormSeries, type RenderCtx } from './model';
-import { DEFAULT_CHART_FONT, fixedScale, lerpColor, measureTextWidth, niceExtent, polyPath, smoothPath, squarify, stepPath, textOn, thinTickMask } from './helpers';
-import { measureYAxes, pointLabel, strokeStyle, trendPath } from './cartesian';
+import { DEFAULT_CHART_FONT, fixedScale, lerpColor, measureMaxWidth, measureTextWidth, niceExtent, polyPath, smoothPath, squarify, stepPath, textOn, thinTickMask, tryPlaceBox, type ObsBox } from './helpers';
+import { measureYAxes, placePointLabel, pointLabel, strokeStyle, trendPath, type LabelScene } from './cartesian';
 
 /* ----- scatter / bubble (numeric x + y axes) ----- */
 export const scatterChart = (m: Model, ctx: RenderCtx): View => {
@@ -164,29 +164,6 @@ export const scatterChart = (m: Model, ctx: RenderCtx): View => {
                 onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}" onclick="${click}" />`;
     });
 
-    // bubble name labels (annotated-bubble look): centred dark text
-    const bubbleNames = bubble
-        ? all.filter(({ p, s }) => p.name && showLabels(s, m)).map(({ p, s }) => html`<span class="lm-chart-bubble-name"
-            style="${css({ left: (xf(p.x) * 100).toFixed(2) + '%', top: ((1 - yfOf(s)(p.value)) * 100).toFixed(2) + '%' })}"
-            >${p.name}</span>`)
-        : [];
-    // scatter value labels: the y value above every point of every series
-    // (points and line series alike), markers or not
-    const valueLabels = !bubble
-        ? all.filter(({ s }) => showLabels(s, m)).map(({ p, s }) => pointLabel(xf(p.x) * 100, (1 - yfOf(s)(p.value)) * 100, ctx.fmt(p.value),
-            ctx.hover.value && ctx.hover.value !== s.name ? 'true' : false))
-        : [];
-
-    // bubble size legend (two reference circles)
-    const sizeLegend = bubble && zmax > 0
-        ? html`<div class="lm-chart-bubble-legend">
-            ${[zmax, zmax / 4].map((z) => html`<span class="lm-chart-bubble-ref">
-                <span class="lm-chart-bubble-dot" style="${css({ width: rOf(z) * 2, height: rOf(z) * 2 })}"></span>
-                <span class="lm-chart-bubble-z">${ctx.fmt(z)}</span>
-            </span>`)}
-        </div>`
-        : false;
-
     // the left axis goes when every series is on the right; the right one
     // (ticks aligned to the gridlines) shows for its series
     const leftLabels = m.ylabels && !rightOnly;
@@ -203,8 +180,67 @@ export const scatterChart = (m: Model, ctx: RenderCtx): View => {
     const xfmt = ctx.xformat();
     const xTickLabels = m.xlabels ? xTicks.map((t) => (typeof xfmt === 'function' ? String(xfmt(t)) : ctx.fmt(t))) : [];
     const xSpec = axisFontSpec(m.fonts, 'xlabels', sBox ? sBox.fontSize : 16, sBox ? sBox.fontFamily : DEFAULT_CHART_FONT);
+    if (m.xlabels && !rightShown && xTickLabels.length && sBox && sBox.plotW > 0) {
+        const over = Math.ceil(measureTextWidth(xTickLabels[xTickLabels.length - 1], xSpec.font, xSpec.px) / 2 + 4);
+        if (over > gutters.right) { gutters.right = over; gutters.vars['--lm-chart-pad-r'] = over + 'px'; }
+    }
     const xAvail = sBox && sBox.plotW > 0 ? Math.max(0, sBox.plotW - gutters.left - gutters.right) : 0;
+    const plotH = sBox && sBox.plotH > 0 ? sBox.plotH : 0;
     const xMask = m.xlabels ? thinTickMask(xTickLabels.map((s) => measureTextWidth(s, xSpec.font, xSpec.px)), xAvail, 10, xTicks.findIndex((t) => Math.abs(t) < 1e-9)) : [];
+
+    // bubble name labels (annotated-bubble look): centred dark text, kept clear
+    const bPlaced: ObsBox[] = [];
+    const bSpec = axisFontSpec(m.fonts, null, sBox ? sBox.fontSize : 16, sBox ? sBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.72, true);
+    const bBounds: ObsBox | null = xAvail > 0 && plotH > 0 ? { l: 0, t: 0, r: xAvail, b: plotH } : null;
+    const bubbleNames = bubble
+        ? all.filter(({ p, s }) => p.name && showLabels(s, m)).map(({ p, s }) => {
+            const lx = xf(p.x);
+            const ly = 1 - yfOf(s)(p.value);
+            if (bBounds) {
+                const tw = measureTextWidth(p.name, bSpec.font, bSpec.px);
+                const th = Math.ceil(bSpec.px * 1.25);
+                if (!tryPlaceBox(bPlaced, { l: lx * xAvail - tw / 2, t: ly * plotH - th / 2, r: lx * xAvail + tw / 2, b: ly * plotH + th / 2 }, bBounds, 1.5)) return false as const;
+            }
+            return html`<span class="lm-chart-bubble-name"
+                style="${css({ left: (lx * 100).toFixed(2) + '%', top: (ly * 100).toFixed(2) + '%' })}">${p.name}</span>`;
+        })
+        : [];
+    // scatter value labels: attached above/below each point via placePointLabel
+    const valueLabels = ((): View[] => {
+        if (bubble) return [];
+        const valSpec = axisFontSpec(m.fonts, null, sBox ? sBox.fontSize : 16, sBox ? sBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.68, true);
+        const mkMap = new Map<(typeof all)[number], ObsBox>();
+        const mkBoxes = xAvail > 0 && plotH > 0 ? all.map((entry) => {
+            const mr = (entry.s.markersize != null ? entry.s.markersize : 4.5) + 1.5;
+            const mx = xf(entry.p.x) * xAvail;
+            const my = (1 - yfOf(entry.s)(entry.p.value)) * plotH;
+            const mb: ObsBox = { l: mx - mr, t: my - mr, r: mx + mr, b: my + mr };
+            mkMap.set(entry, mb);
+            return mb;
+        }) : [];
+        const scScene: LabelScene | null = xAvail > 0 && plotH > 0 ? {
+            horizontal: false, segs: [], boxes: mkBoxes, bars: [], placedLabels: [],
+            bounds: { l: 0, t: -Math.ceil(valSpec.px * 1.25) - 6, r: xAvail, b: plotH }, valFont: valSpec.font, valPx: valSpec.px,
+        } : null;
+        return all.filter(({ s }) => showLabels(s, m)).flatMap((entry) => {
+            const lx = xf(entry.p.x) * 100;
+            const ly = (1 - yfOf(entry.s)(entry.p.value)) * 100;
+            const text = ctx.fmt(entry.p.value);
+            const dim = ctx.hover.value && ctx.hover.value !== entry.s.name ? 'true' : false;
+            const res = scScene ? placePointLabel(scScene, (lx / 100) * xAvail, (ly / 100) * plotH, text, mkMap.get(entry)) : { pos: 'above' as const, backed: false };
+            return res ? [pointLabel(lx, ly, text, dim, res.pos === 'below', res.backed)] : [];
+        });
+    })();
+
+    // bubble size legend (two reference circles)
+    const sizeLegend = bubble && zmax > 0
+        ? html`<div class="lm-chart-bubble-legend">
+            ${[zmax, zmax / 4].map((z) => html`<span class="lm-chart-bubble-ref">
+                <span class="lm-chart-bubble-dot" style="${css({ width: rOf(z) * 2, height: rOf(z) * 2 })}"></span>
+                <span class="lm-chart-bubble-z">${ctx.fmt(z)}</span>
+            </span>`)}
+        </div>`
+        : false;
     return html`<div class="lm-chart-plotblock" style="${Object.keys(gutters.vars).length ? css(gutters.vars) : false}">
         <div class="lm-chart-area">
             ${m.ytitle && !rightOnly ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
@@ -413,6 +449,24 @@ export const heatmapChart = (m: Model, ctx: RenderCtx): View => {
         const lum = c ? 0.299 * +c[0] + 0.587 * +c[1] + 0.114 * +c[2] : 255;
         return lum > 150 ? '#2b2f36' : '#ffffff';
     };
+    const box = ctx.metrics.value;
+    const fsz = box ? box.fontSize : 16;
+    const ffam = box ? box.fontFamily : DEFAULT_CHART_FONT;
+    const rowSp = axisFontSpec(m.fonts, 'ylabels', fsz, ffam, undefined, 11 / fsz);
+    const colSp = axisFontSpec(m.fonts, 'xlabels', fsz, ffam);
+    const cellSp = axisFontSpec(m.fonts, null, fsz, ffam, undefined, 10 / fsz);
+    const rowW = box && box.plotW > 0
+        ? Math.max(76, Math.min(Math.round(box.plotW * 0.42), Math.ceil(measureMaxWidth(rows.map((s) => s.name), rowSp.font, rowSp.px) + 12)))
+        : 76;
+    const gridW = box && box.plotW > 0 ? Math.max(0, box.plotW - rowW) : 0;
+    const gridH = box && box.plotH > 0 ? Math.max(0, box.plotH - 44) : 0;
+    const cellW = gridW > 0 && cols > 0 ? (gridW - Math.max(0, cols - 1) * 2) / cols : 0;
+    const cellH = gridH > 0 && rows.length > 0 ? (gridH - Math.max(0, rows.length - 1) * 2) / rows.length : 0;
+    const rowMask = gridH > 0 && rows.length > 1 ? thinTickMask(rows.map(() => Math.ceil(rowSp.px * 1.25)), gridH, 2, -1, 'slot') : rows.map(() => true);
+    const colLabels = Array.from({ length: cols }, (_, ci) => (m.categories[ci] != null ? String(m.categories[ci]) : ''));
+    const colWs = colLabels.map((s) => measureTextWidth(s, colSp.font, colSp.px));
+    const colOver = gridW > 0 && cols > 0 && colWs.some((w) => w > gridW / cols - 2);
+    const colMask = colOver && cols > 1 ? thinTickMask(colWs, gridW, 6, -1, 'slot-flush') : colLabels.map(() => true);
     // interleave a row label + its cells per row (grid auto-flows row by row)
     const hl = ctx.heatHover.value;
     const cell = (s: NormSeries, ri: number, ci: number): View => {
@@ -425,20 +479,25 @@ export const heatmapChart = (m: Model, ctx: RenderCtx): View => {
         };
         // dim cells that are NOT in the hovered row or column
         const dimmed = hl && hl.r !== ri && hl.c !== ci ? 'true' : false;
+        const txt = ctx.fmt(p.value);
+        const showVal = m.labels && (cellW <= 0 || (measureTextWidth(txt, cellSp.font, cellSp.px) <= cellW - 2 && Math.ceil(cellSp.px * 1.25) <= cellH - 2));
         return html`<div class="lm-chart-heat-cell" style="${css({ background: bg, color: cellText(bg) })}"
             data-dim="${dimmed}"
             onmousemove="${onHover}" ontouchstart="${onHover}"
             onmouseleave="${() => { ctx.hideTip(); ctx.heatHover.value = null; }}"
-            onclick="${() => ctx.fire({ ...p, name: s.name }, rows.indexOf(s), ci)}">${m.labels ? html`<span>${ctx.fmt(p.value)}</span>` : false}</div>`;
+            onclick="${() => ctx.fire({ ...p, name: s.name }, rows.indexOf(s), ci)}">${showVal ? html`<span>${txt}</span>` : false}</div>`;
     };
     const gridChildren = rows.flatMap((s, ri) =>
-        [html`<div class="lm-chart-heat-rowlabel" data-on="${hl && hl.r === ri ? 'true' : false}">${s.name}</div>` as View].concat(
+        [html`<div class="lm-chart-heat-rowlabel" data-on="${hl && hl.r === ri ? 'true' : false}">${rowMask[ri] ? s.name : ''}</div>` as View].concat(
             Array.from({ length: cols }, (_, ci) => cell(s, ri, ci))));
-    return html`<div class="lm-chart-heat"
-        style="${m.borderRadius != null ? css({ '--lm-chart-cell-radius': m.borderRadius + 'px' }) : false}">
-        <div class="lm-chart-heat-grid" style="${css({ gridTemplateColumns: '76px repeat(' + cols + ', 1fr)' })}">${gridChildren}</div>
-        <div class="lm-chart-heat-xaxis">${Array.from({ length: cols }, (_, ci) =>
-            html`<div class="lm-chart-cat" data-on="${hl && hl.c === ci ? 'true' : false}"><span class="lm-chart-cat-label">${m.categories[ci] != null ? m.categories[ci] : ''}</span></div>`)}</div>
+    const heatVars: Record<string, string> = {};
+    if (m.borderRadius != null) heatVars['--lm-chart-cell-radius'] = m.borderRadius + 'px';
+    if (rowW !== 76) heatVars['--lm-heat-row-w'] = rowW + 'px';
+    return html`<div class="lm-chart-heat" style="${Object.keys(heatVars).length ? css(heatVars) : false}">
+        <div class="lm-chart-heat-grid" style="${css({ gridTemplateColumns: rowW + 'px repeat(' + cols + ', 1fr)' })}">${gridChildren}</div>
+        <div class="lm-chart-heat-xaxis">${colLabels.map((lbl, ci) =>
+            html`<div class="lm-chart-cat" data-on="${hl && hl.c === ci ? 'true' : false}"
+                data-edge="${colOver ? (ci === 0 ? 'start' : ci === cols - 1 ? 'end' : false) : false}"><span class="lm-chart-cat-label">${colMask[ci] ? lbl : ''}</span></div>`)}</div>
         <div class="lm-chart-heat-scale">
             <span>${ctx.fmt(lo)}</span>
             <span class="lm-chart-heat-bar" style="${css({ background: 'linear-gradient(to right,' + cellColor(lo) + ',' + cellColor(hi) + ')' })}"></span>
@@ -474,9 +533,24 @@ export const treemapGroups = (m: Model): Array<{ name: string; color: string; le
 export const treemapChart = (m: Model, ctx: RenderCtx): View => {
     const all = m.series[0] ? m.series[0].points : [];
     const groups = treemapGroups(m);
-    const tile = (p: NormPoint, i: number, r: { x: number; y: number; w: number; h: number; pct?: number }, bg: string, title: string, dimKey: string): View => {
+    const box = ctx.metrics.value;
+    const tmW = box && box.plotW > 0 ? box.plotW : 0;
+    const tmH = box && box.plotH > 0 ? box.plotH : 0;
+    const fsz = box ? box.fontSize : 16;
+    const ffam = box ? box.fontFamily : DEFAULT_CHART_FONT;
+    const nameSp = axisFontSpec(m.fonts, null, fsz, ffam, undefined, 12 / fsz, true);
+    const valSp = axisFontSpec(m.fonts, null, fsz, ffam, undefined, 11 / fsz);
+    const nameLh = Math.ceil(nameSp.px * 1.25);
+    const valLh = Math.ceil(valSp.px * 1.25);
+    const tile = (p: NormPoint, i: number, r: { x: number; y: number; w: number; h: number; pct?: number }, bg: string, title: string, dimKey: string, parW = tmW, parH = tmH): View => {
         const tip = (e: MouseEvent): void => ctx.showTip(e, title, [{ name: '', value: ctx.fmt(p.value) + (r.pct != null ? ' (' + r.pct + '%)' : ''), color: bg }]);
-        const big = r.w > 11 && r.h > 9; // only label tiles with room
+        const tw = (r.w / 100) * parW;
+        const th = (r.h / 100) * parH;
+        const valTxt = ctx.fmt(p.value);
+        const big = parW > 0 && parH > 0
+            ? (!!p.name && tw >= measureTextWidth(p.name, nameSp.font, nameSp.px) + 15 && th >= nameLh + 10)
+            : (r.w > 11 && r.h > 9);
+        const showVal = m.labels && (parW <= 0 || (tw >= measureTextWidth(valTxt, valSp.font, valSp.px) + 15 && th >= nameLh + valLh + 10));
         return html`<div class="lm-chart-treemap-tile"
             data-dim="${ctx.hover.value && ctx.hover.value !== dimKey ? 'true' : false}"
             style="${css({ left: r.x + '%', top: r.y + '%', width: r.w + '%', height: r.h + '%', background: bg, color: textOn(bg) })}"
@@ -484,7 +558,7 @@ export const treemapChart = (m: Model, ctx: RenderCtx): View => {
             onclick="${() => ctx.fire({ ...p }, 0, i)}">
             ${big ? html`<span class="lm-chart-treemap-label">
                 <span class="lm-chart-treemap-name">${p.name}</span>
-                ${m.labels ? html`<span class="lm-chart-treemap-val">${ctx.fmt(p.value)}</span>` : false}
+                ${showVal ? html`<span class="lm-chart-treemap-val">${valTxt}</span>` : false}
             </span>` : false}
         </div>`;
     };
@@ -515,14 +589,17 @@ export const treemapChart = (m: Model, ctx: RenderCtx): View => {
         const rects = squarify(leaves.map((p) => p.value), 0, 0, 100, 100);
         const groupPct = Math.round((sums[b.i] / grand) * 100);
         const headTip = (e: MouseEvent): void => ctx.showTip(e, g.name, [{ name: '', value: ctx.fmt(sums[b.i]) + ' (' + groupPct + '%)', color: g.color }]);
+        const gW = (b.w / 100) * tmW;
+        const gH = (b.h / 100) * tmH;
+        const showHead = tmW <= 0 || (gW >= measureTextWidth(g.name, nameSp.font, nameSp.px) + 10 && gH >= nameLh + 6);
         return html`<div class="lm-chart-treemap-group" data-dim="${dim}"
             style="${css({ left: b.x + '%', top: b.y + '%', width: b.w + '%', height: b.h + '%', background: g.color, color: textOn(g.color) })}">
             <div class="lm-chart-treemap-head"
-                onmousemove="${headTip}" ontouchstart="${headTip}" onmouseleave="${ctx.hideTip}">${g.name}</div>
+                onmousemove="${headTip}" ontouchstart="${headTip}" onmouseleave="${ctx.hideTip}">${showHead ? g.name : ''}</div>
             <div class="lm-chart-treemap-leaves">${rects.map((r) => {
                 const p = leaves[r.i];
                 const bg = p.owncolor || g.color;
-                return tile(p, g.leaves[r.i], { ...r, pct: Math.round((p.value / sums[b.i]) * 100) }, bg, g.name + ' · ' + (p.name || ''), g.name);
+                return tile(p, g.leaves[r.i], { ...r, pct: Math.round((p.value / sums[b.i]) * 100) }, bg, g.name + ' · ' + (p.name || ''), g.name, gW, Math.max(0, gH - 18));
             })}</div>
         </div>`;
     })}</div>`;
@@ -716,8 +793,16 @@ export const packedbubbleChart = (m: Model, ctx: RenderCtx): View => {
             onclick="${() => ctx.fire(e.p, m.series.indexOf(e.s), e.i)}" />`;
     });
     // translucent HC-style fills → dark text reads on every series colour
+    const pbBox = ctx.metrics.value;
+    const pbArea = pbBox && pbBox.plotW > 0 && pbBox.plotH > 0 ? Math.min(pbBox.plotW, pbBox.plotH) : 0;
+    const pbSp = axisFontSpec(m.fonts, null, pbBox ? pbBox.fontSize : 16, pbBox ? pbBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.72, true);
+    const pbLh = Math.ceil(pbSp.px * 1.25);
     const labels = m.labels ? items.map((e, i) => {
         if (rs[i] * fit < 6 || !e.p.name) return false as const;
+        if (pbArea > 0) {
+            const diamPx = ((rs[i] * fit * 2) / 100) * pbArea;
+            if (measureTextWidth(e.p.name, pbSp.font, pbSp.px) > diamPx - 4 || pbLh > diamPx - 4) return false as const;
+        }
         return html`<span class="lm-chart-pack-label" style="${css({
             left: px(cx[i]).toFixed(2) + '%', top: px(cy[i]).toFixed(2) + '%',
         })}">${e.p.name}</span>`;

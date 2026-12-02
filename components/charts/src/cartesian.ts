@@ -6,7 +6,7 @@
  */
 import { css, html, type View } from 'lemonadejs';
 import { PALETTES, axisFontSpec, fillVar, fontPx, isStrokeMarker, markerStroke, outline, showLabels, type Model, type NormKind, type NormPoint, type NormSeries, type RenderCtx } from './model';
-import { DEFAULT_CHART_FONT, fixedScale, lerpColor, measureMaxWidth, measureTextWidth, niceExtent, niceScale, parseX, polyPath, smoothControls, smoothPath, stepPath, textOn, thinTickMask, timeTicks } from './helpers';
+import { DEFAULT_CHART_FONT, boxHits, fixedScale, lerpColor, measureMaxWidth, measureTextWidth, niceExtent, niceScale, parseX, polyPath, smoothControls, smoothPath, stepPath, textOn, thinTickMask, timeTicks, tryPlaceBox, type ObsBox } from './helpers';
 import { fit } from './trend';
 
 const DEFAULT_LEFT_GUTTER = 44;
@@ -79,45 +79,47 @@ export const measureYAxes = (
 interface CatLayout {
     mode: 'flat' | 'wrap' | 'rotate';
     angle: number;
-    step: number;
+    mask: boolean[];
+    thinned: boolean;
     minHeight: number;
     leftOverhang: number;
     rightOverhang: number;
 }
 
-/** Check whether `text` wraps cleanly on whitespace into at most `maxLines`
- *  lines that each fit within `maxLineW` px. Never splits a word mid-token. */
-const canWrapOnSpaces = (
+/** Count lines `text` takes wrapped on whitespace within `maxLineW` px.
+ *  Returns `Infinity` when a single word exceeds `maxLineW` (unless `breakWords`). */
+export const wrappedLineCount = (
     text: string,
     maxLineW: number,
-    maxLines: number,
     font: string,
     px: number,
-): boolean => {
+    breakWords = false,
+): number => {
     const words = text.trim().split(/\s+/).filter(Boolean);
-    if (words.length <= 1) return false;
+    if (!words.length) return 1;
+    if (maxLineW <= 0) return Infinity;
     let lines = 1;
     let cur = '';
     for (const w of words) {
-        if (measureTextWidth(w, font, px) > maxLineW) return false;
-        const next = cur ? cur + ' ' + w : w;
-        if (measureTextWidth(next, font, px) <= maxLineW) {
-            cur = next;
-        } else {
-            lines++;
-            if (lines > maxLines) return false;
-            cur = w;
+        const ww = measureTextWidth(w, font, px);
+        if (ww > maxLineW) {
+            if (!breakWords) return Infinity;
+            if (cur) { lines++; cur = ''; }
+            lines += Math.max(1, Math.ceil(ww / maxLineW)) - 1;
+            continue;
         }
+        const next = cur ? cur + ' ' + w : w;
+        if (measureTextWidth(next, font, px) <= maxLineW) cur = next;
+        else { lines++; cur = w; }
     }
-    return true;
+    return lines;
 };
 
 /**
  * Measure category labels against the plot's inner width (`colsW`) and choose
- * the least-intrusive layout that keeps every shown label readable and
- * distinct: flat single-line → 2-line word-wrap → angled (-35° / -45°) →
- * angled + stepped. Falls back to the deterministic count-based rule when
- * `colsW <= 0` (unmeasured jsdom).
+ * the least-intrusive layout: flat → 2-line word-wrap → angled (-35° / -45°) →
+ * angled + thinned (always keeping first and last). Falls back to the
+ * count-based rule when `colsW <= 0` (unmeasured jsdom).
  */
 const layoutCategoryAxis = (
     labels: string[],
@@ -127,22 +129,23 @@ const layoutCategoryAxis = (
     explicitAngle: number | null,
 ): CatLayout => {
     const n = labels.length;
-    if (!n) return { mode: 'flat', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+    const all = labels.map(() => true);
+    if (!n) return { mode: 'flat', angle: 0, mask: all, thinned: false, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
     const widths = labels.map((s) => measureTextWidth(s, font, px));
     const maxW = Math.max(0, ...widths);
     const lineH = Math.ceil(px * 1.25);
 
     if (colsW <= 0) {
         const step = Math.ceil(n / 18) || 1;
+        const mask = step <= 1 ? all : thinTickMask(labels.map(() => step), n, 0, -1, 'slot');
         const angle = explicitAngle != null ? Math.abs(explicitAngle) : (n > 8 ? 35 : 0);
-        const xK = px / 12.8;
-        const estW = Math.min(maxW + 6, 130 * xK);
+        const estW = Math.min(maxW + 6, 130 * (px / 12.8));
         const minHeight = angle !== 0 ? Math.ceil(estW * Math.sin((angle * Math.PI) / 180)) + 12 : 0;
-        return { mode: angle !== 0 ? 'rotate' : 'flat', angle, step, minHeight, leftOverhang: 0, rightOverhang: 0 };
+        return { mode: angle !== 0 ? 'rotate' : 'flat', angle, mask, thinned: step > 1, minHeight, leftOverhang: 0, rightOverhang: 0 };
     }
 
     const slotW = colsW / n;
-    const rotated = (rawAngle: number, step: number): CatLayout => {
+    const rotated = (rawAngle: number, mask: boolean[]): CatLayout => {
         const angle = Math.abs(rawAngle);
         const rad = (angle * Math.PI) / 180;
         const sinA = Math.sin(rad);
@@ -150,43 +153,37 @@ const layoutCategoryAxis = (
         let shownMaxW = 0;
         let leftOverhang = 0;
         let rightOverhang = 0;
-        for (let i = 0; i < n; i += step) {
+        for (let i = 0; i < n; i++) {
+            if (!mask[i]) continue;
             const w = widths[i];
             if (w > shownMaxW) shownMaxW = w;
             const anchorX = (i + 0.5) * slotW;
             leftOverhang = Math.max(leftOverhang, Math.ceil(w * cosA - anchorX) + 4);
             rightOverhang = Math.max(rightOverhang, Math.ceil(anchorX + lineH * sinA - colsW) + 4);
         }
-        const minHeight = Math.ceil(shownMaxW * sinA + lineH * cosA) + 8;
-        return { mode: 'rotate', angle, step, minHeight, leftOverhang, rightOverhang };
+        return { mode: 'rotate', angle, mask, thinned: mask.some((v) => !v), minHeight: Math.ceil(shownMaxW * sinA + lineH * cosA) + 8, leftOverhang, rightOverhang };
     };
 
     const fitWidth = slotW - 4;
     if (explicitAngle != null && explicitAngle !== 0) {
         const sinA = Math.sin((Math.abs(explicitAngle) * Math.PI) / 180);
-        const step = Math.max(1, Math.ceil((lineH + 4) / Math.max(1, slotW * sinA)));
-        return rotated(explicitAngle, step);
+        return rotated(explicitAngle, thinTickMask(labels.map(() => lineH), colsW * sinA, 4, -1, 'slot'));
     }
-
-    // Tier 1: flat single-line
-    if (maxW <= fitWidth) {
-        return { mode: 'flat', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+    if (maxW <= fitWidth) return { mode: 'flat', angle: 0, mask: all, thinned: false, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+    if (fitWidth > 0 && labels.every((s, i) => widths[i] <= fitWidth || wrappedLineCount(s, fitWidth, font, px) <= 2)) {
+        return { mode: 'wrap', angle: 0, mask: all, thinned: false, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
     }
-    // Tier 2: 2-line clean word-wrap on whitespace
-    if (fitWidth > 0 && labels.every((s, i) => widths[i] <= fitWidth || canWrapOnSpaces(s, fitWidth, 2, font, px))) {
-        return { mode: 'wrap', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
-    }
-    // Explicit labelrotation: 0 forbids rotation → step flat labels instead
     if (explicitAngle === 0) {
-        const step = Math.max(1, Math.ceil((maxW + 6) / Math.max(1, slotW)));
-        return { mode: 'flat', angle: 0, step, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+        const mask = thinTickMask(widths, colsW, 6, -1, 'slot');
+        return {
+            mode: 'flat', angle: 0, mask, thinned: mask.some((v) => !v), minHeight: 0,
+            leftOverhang: Math.max(0, Math.ceil(widths[0] / 2 - 0.5 * slotW) + 2),
+            rightOverhang: Math.max(0, Math.ceil(widths[n - 1] / 2 - 0.5 * slotW) + 2),
+        };
     }
-    // Tier 3: angled labels (-35deg, else -45deg)
-    if (slotW * Math.sin((35 * Math.PI) / 180) >= lineH + 4) return rotated(35, 1);
-    if (slotW * Math.sin((45 * Math.PI) / 180) >= lineH + 4) return rotated(45, 1);
-    // Tier 4: angled + stepped when even 45deg labels would touch
-    const step = Math.max(2, Math.ceil((lineH + 4) / Math.max(1, slotW * Math.sin((45 * Math.PI) / 180))));
-    return rotated(45, step);
+    if (slotW * Math.sin((35 * Math.PI) / 180) >= lineH + 4) return rotated(35, all);
+    if (slotW * Math.sin((45 * Math.PI) / 180) >= lineH + 4) return rotated(45, all);
+    return rotated(45, thinTickMask(labels.map(() => lineH), colsW * Math.sin((45 * Math.PI) / 180), 4, -1, 'slot'));
 };
 
 /** Render a measured category x-axis view and apply any rotated-label overhang
@@ -230,7 +227,7 @@ const buildCatAxis = (
         applyOverhang(lay);
     }
     const cats = labels.map((lbl, i) =>
-        html`<div class="lm-chart-cat"><span class="lm-chart-cat-label">${i % lay.step === 0 ? lbl : ''}</span></div>`);
+        html`<div class="lm-chart-cat"><span class="lm-chart-cat-label">${lay.mask[i] ? lbl : ''}</span></div>`);
     const rotate = lay.mode === 'rotate';
     const xaxisStyle = rotate
         ? css({ '--lm-cat-angle': -lay.angle + 'deg', minHeight: lay.minHeight })
@@ -238,26 +235,34 @@ const buildCatAxis = (
     return html`<div class="lm-chart-xaxis"
         data-rotate="${rotate ? 'true' : false}"
         data-wrap="${lay.mode === 'wrap' ? 'true' : false}"
-        data-step="${lay.mode === 'flat' && lay.step > 1 ? 'true' : false}"
+        data-step="${lay.mode === 'flat' && lay.thinned ? 'true' : false}"
         style="${xaxisStyle}">${cats}</div>`;
 };
 
-interface ObsBox { l: number; t: number; r: number; b: number; }
-interface ObsBar extends ObsBox { col: number; slot: number; }
+interface ObsBar extends ObsBox { col: number; slot: number; neg: boolean; color: string; }
 interface ObsSeg { x0: number; y0: number; x1: number; y1: number; pad: number; }
-interface LineObstacles {
+export interface LabelScene {
+    horizontal: boolean;
     segs: ObsSeg[];
     boxes: ObsBox[];
     bars: ObsBar[];
     placedLabels: ObsBox[];
-    colsW: number;
-    plotH: number;
-    topClearance: number;
-    barW: number;
-    barCx: (col: number, slot: number) => number;
+    lineLabels?: ObsBox[];
+    bounds: ObsBox;
     valFont: string;
     valPx: number;
 }
+
+/** Thin box along a bar's value-showing edge (top/bottom for vertical, right/left for horizontal). */
+const barEnd = (bar: ObsBar, horizontal: boolean): ObsBox => (
+    horizontal
+        ? (bar.neg ? { l: bar.l - 1.5, t: bar.t, r: bar.l + 1.5, b: bar.b } : { l: bar.r - 1.5, t: bar.t, r: bar.r + 1.5, b: bar.b })
+        : (bar.neg ? { l: bar.l, t: bar.b - 1.5, r: bar.r, b: bar.b + 1.5 } : { l: bar.l, t: bar.t - 1.5, r: bar.r, b: bar.t + 1.5 })
+);
+
+/** True when `box` lies over another bar's dark body (needing surface backing for readable contrast). */
+const hitsDarkBody = (scene: LabelScene, box: ObsBox, col: number, slot: number): boolean =>
+    scene.bars.some((bar) => (bar.col !== col || bar.slot !== slot) && boxHits(box, bar, 0) && textOn(bar.color) === '#ffffff');
 
 /** Liang-Barsky test: does segment (x0,y0)-(x1,y1) intersect box expanded by `pad`? */
 const segHitsBox = (s: ObsSeg, b: ObsBox): boolean => {
@@ -279,119 +284,127 @@ const segHitsBox = (s: ObsSeg, b: ObsBox): boolean => {
     return clip(-dx, s.x0 - l) && clip(dx, r - s.x0) && clip(-dy, s.y0 - t) && clip(dy, bt - s.y0);
 };
 
-const boxHits = (a: ObsBox, b: ObsBox, pad = 0): boolean =>
-    a.l < b.r + pad && a.r > b.l - pad && a.t < b.b + pad && a.b > b.t - pad;
-
-const hitsObstacles = (
-    obs: LineObstacles,
+const hitsScene = (
+    scene: LabelScene,
     box: ObsBox,
     col: number,
     slot: number,
     checkSegs = true,
+    ownMarker?: ObsBox | null,
 ): boolean => {
-    for (const bar of obs.bars) {
-        if ((bar.col !== col || bar.slot !== slot) && boxHits(box, bar, 1)) return true;
+    for (const bar of scene.bars) {
+        if ((bar.col !== col || bar.slot !== slot) && boxHits(box, barEnd(bar, scene.horizontal), 0)) return true;
     }
-    for (const lbl of obs.placedLabels) {
-        if (boxHits(box, lbl, 1)) return true;
-    }
-    // Line markers and line value labels are values — never cover them even with a backed pill.
-    for (const b of obs.boxes) {
-        if (boxHits(box, b)) return true;
-    }
-    if (checkSegs) {
-        for (const s of obs.segs) {
-            if (segHitsBox(s, box)) return true;
-        }
-    }
+    for (const lbl of scene.placedLabels) if (boxHits(box, lbl, 1.5)) return true;
+    for (const b of scene.boxes) if (b !== ownMarker && boxHits(box, b)) return true;
+    if (checkSegs) for (const s of scene.segs) if (segHitsBox(s, box)) return true;
     return false;
 };
 
-interface ComboLabelPlacement {
-    inside: boolean;
-    backed: boolean;
-    reloc: boolean;
-    style: Record<string, string | number>;
+interface BarLabelPlacement {
+    hidden?: boolean;
+    inside?: boolean;
+    backed?: boolean;
+    reloc?: boolean;
+    style?: Record<string, string | number>;
 }
 
 /**
- * Choose a clear, readable placement for an unstacked vertical bar's value
- * label in a combo chart. Only moves inside the bar when the text fits both
- * height AND width; otherwise steps away from the bar (using reserved top
- * clearance for positive bars) without ever covering another bar, another
- * label, or a line marker. Falls back to the upstream unbacked position if no
- * clear slot exists.
+ * Place one bar's value label strictly attached to its own bar:
+ *   1. Default outside edge touching the bar's end (clear of everything).
+ *   2. Inside the bar (near its end or centred) when measured text fits both
+ *      width and height, with contrasting colour via `textOn()`.
+ *   3. Same attached outside edge with opaque backing over a crossing line
+ *      path only (never covering a marker, another bar, or another label).
+ *   4. Otherwise hide — a value label never leaves its mark to search away.
  */
-const placeComboBarLabel = (
-    obs: LineObstacles,
-    col: number,
-    slot: number,
-    barTop: number,
-    barBot: number,
+const placeBarLabel = (
+    scene: LabelScene,
+    bar: ObsBar,
     neg: boolean,
     labelText: string,
     barColor: string,
-): ComboLabelPlacement | null => {
-    const barCx = obs.barCx(col, slot);
-    const lw = measureTextWidth(labelText, obs.valFont, obs.valPx);
-    const lh = Math.ceil(obs.valPx * 1.25);
-    const xL = barCx - lw / 2;
-    const xR = barCx + lw / 2;
-    const boxAt = (y: number): ObsBox => ({ l: xL, t: y, r: xR, b: y + lh });
-    const dir = neg ? 1 : -1;
-    const defT = neg ? barBot + 3 : barTop - 3 - lh;
-    const minY = -obs.topClearance + 2;
-    const inOutside = (y: number): boolean => (neg ? y + lh <= obs.plotH : y >= minY);
-    const outsideStyle = (y: number): Record<string, string | number> => (
-        y === defT ? {} : neg ? { marginTop: Math.ceil(y - barBot) + 'px' } : { marginBottom: Math.ceil(barTop - (y + lh)) + 'px' }
-    );
-    const fallback = (): ComboLabelPlacement | null => (
-        lw > obs.barW + 20 ? { inside: false, backed: false, reloc: true, style: {} } : null
-    );
-    const commit = (box: ObsBox, placement: ComboLabelPlacement | null): ComboLabelPlacement | null => {
-        obs.placedLabels.push(box);
-        return placement;
-    };
+): BarLabelPlacement | null => {
+    const lw = measureTextWidth(labelText, scene.valFont, scene.valPx);
+    const lh = Math.ceil(scene.valPx * 1.25);
+    const bw = bar.r - bar.l;
+    const bh = bar.b - bar.t;
+    const tryPut = (b: ObsBox, checkSegs: boolean): boolean =>
+        !hitsScene(scene, b, bar.col, bar.slot, checkSegs) && tryPlaceBox(scene.placedLabels, b, scene.bounds, 1.5);
 
-    // 0. Default position outside the bar
-    const defBox = boxAt(defT);
-    if (inOutside(defT) && !hitsObstacles(obs, defBox, col, slot, true)) {
-        return commit(defBox, fallback());
+    if (scene.horizontal) {
+        const yT = (bar.t + bar.b - lh) / 2;
+        const defBox: ObsBox = neg ? { l: bar.l - 4 - lw, t: yT, r: bar.l - 4, b: yT + lh } : { l: bar.r + 4, t: yT, r: bar.r + 4 + lw, b: yT + lh };
+        if (tryPut(defBox, true)) return hitsDarkBody(scene, defBox, bar.col, bar.slot) ? { backed: true } : null;
+        if (bh >= lh + 2 && bw >= lw + 10) {
+            const inBox: ObsBox = neg ? { l: bar.l + 5, t: yT, r: bar.l + 5 + lw, b: yT + lh } : { l: bar.r - 5 - lw, t: yT, r: bar.r - 5, b: yT + lh };
+            if (tryPut(inBox, true)) return { inside: true, style: { color: textOn(barColor) } };
+        }
+        return { hidden: true };
     }
 
-    // 1. Inside bar only when text fits BOTH bar height and bar width
-    if (barBot - barTop >= lh + 6 && lw + 4 <= obs.barW) {
-        const start = neg ? barBot - 4 - lh : barTop + 4;
-        for (let y = start; neg ? y >= barTop + 2 : y + lh <= barBot - 2; y += -dir * 4) {
-            const cand = boxAt(y);
-            if (!hitsObstacles(obs, cand, col, slot, true)) {
-                return commit(cand, { inside: true, backed: false, reloc: false, style: { top: Math.round(y - barTop) + 'px', color: textOn(barColor) } });
+    const cx = (bar.l + bar.r) / 2;
+    const wraps = labelText.includes(' ') && lw > bw + 20 && wrappedLineCount(labelText, bw + 24, scene.valFont, scene.valPx) <= 2;
+    const ew = wraps ? Math.min(lw, bw + 24) : lw;
+    const eh = wraps ? lh * 2 : lh;
+    const defT = neg ? bar.b + 3 : bar.t - 3 - eh;
+    const defBox: ObsBox = { l: cx - ew / 2, t: defT, r: cx + ew / 2, b: defT + eh };
+    if (tryPut(defBox, true)) {
+        if (hitsDarkBody(scene, defBox, bar.col, bar.slot)) return { backed: true };
+        return !wraps && lw > bw + 20 ? { reloc: true } : null;
+    }
+    if (bh >= lh + 6 && lw + 4 <= bw) {
+        const endY = neg ? bar.b - 4 - lh : bar.t + 4;
+        const midY = bar.t + (bh - lh) / 2;
+        for (const y of Math.abs(midY - endY) >= 2 ? [endY, midY] : [endY]) {
+            if (tryPut({ l: cx - lw / 2, t: y, r: cx + lw / 2, b: y + lh }, true)) {
+                return { inside: true, style: { top: Math.round(y - bar.t) + 'px', color: textOn(barColor) } };
             }
         }
     }
-
-    // 2. Step away from the bar: first clear of everything (including the line
-    //    path), then clear of all hard obstacles (bars, labels, line markers)
-    //    with opaque surface backing over the line path only.
-    for (const checkSegs of [true, false]) {
-        const start = checkSegs ? defT + dir * 2 : defT;
-        for (let y = start; inOutside(y); y += dir * 2) {
-            const cand = boxAt(y);
-            if (!hitsObstacles(obs, cand, col, slot, checkSegs)) {
-                return commit(cand, { inside: false, backed: !checkSegs, reloc: checkSegs, style: outsideStyle(y) });
+    if (scene.boxes.length || scene.segs.length) {
+        for (let lift = 2; lift <= 36; lift += 2) {
+            const t = neg ? bar.b + 3 + lift : bar.t - 3 - lh - lift;
+            const cand: ObsBox = { l: cx - lw / 2, t, r: cx + lw / 2, b: t + lh };
+            const band: ObsBox = neg ? { l: cand.l, t: bar.b, r: cand.r, b: cand.b } : { l: cand.l, t: cand.t, r: cand.r, b: bar.t };
+            if (scene.placedLabels.some((lbl) => boxHits(band, lbl, 1.5)) || scene.lineLabels?.some((lbl) => boxHits(band, lbl, 1.5))) break;
+            if (tryPut(cand, true)) {
+                return { reloc: true, backed: hitsDarkBody(scene, cand, bar.col, bar.slot), style: neg ? { marginTop: (3 + lift) + 'px' } : { marginBottom: (3 + lift) + 'px' } };
             }
         }
     }
-
-    // 3. No clear slot inside bounds: keep upstream unbacked position rather
-    //    than painting an opaque pill over another value.
-    return commit(defBox, fallback());
+    const bT = neg ? bar.b + 3 : bar.t - 3 - lh;
+    if (scene.segs.length && tryPut({ l: cx - lw / 2, t: bT, r: cx + lw / 2, b: bT + lh }, false)) return { backed: true };
+    return { hidden: true };
 };
 
-/** A value label pinned above one point, placed in % like the markers
+/** Place a point value label attached directly above or below its point (line,
+ *  area, stackedarea, scatter). Adds surface halo over dark bar bodies and
+ *  hides when neither attached spot is clear of labels, markers, or bar ends. */
+export const placePointLabel = (
+    scene: LabelScene,
+    px: number,
+    py: number,
+    text: string,
+    ownMarker?: ObsBox | null,
+): { pos: 'above' | 'below'; backed: boolean } | null => {
+    const lw = measureTextWidth(text, scene.valFont, scene.valPx);
+    const lh = Math.ceil(scene.valPx * 1.25);
+    const trySide = (t: number): { backed: boolean } | null => {
+        const b: ObsBox = { l: px - lw / 2, t, r: px + lw / 2, b: t + lh };
+        return !hitsScene(scene, b, -1, -1, false, ownMarker) && tryPlaceBox(scene.placedLabels, b, scene.bounds, 1.5)
+            ? { backed: hitsDarkBody(scene, b, -1, -1) } : null;
+    };
+    const above = trySide(py - 7 - lh);
+    if (above) return { pos: 'above', backed: above.backed };
+    const below = trySide(py + 7);
+    return below ? { pos: 'below', backed: below.backed } : null;
+};
+
+/** A value label pinned above (or below) one point, placed in % like the markers
  *  (line/area/stacked area/scatter; independent of the markers). */
-export const pointLabel = (x: number, y: number, text: string, dim: string | false): View =>
-    html`<span class="lm-chart-point-label" data-dim="${dim}"
+export const pointLabel = (x: number, y: number, text: string, dim: string | false, below = false, backed = false): View =>
+    html`<span class="lm-chart-point-label" data-dim="${dim}" data-below="${below ? 'true' : false}" data-backed="${backed ? 'true' : false}"
         style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
 
 /** The line of a series: `bordercolor` when set (as on bars, the outline
@@ -737,42 +750,106 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
     const catAxisView = !horizontal && m.xlabels && !continuousX
         ? buildCatAxis(m, ctx, catLabels, gutters, rightGap) : false;
 
-    const lineObs: LineObstacles | null = ((): LineObstacles | null => {
-        if (horizontal || stacked || !lineSeries.length || !barSeries.length || !box || box.plotW <= 0 || plotH <= 0 || !n) {
-            return null;
+    // Horizontal value-axis ticks & right pad settle before LabelScene so
+    // horizontal bar geometry uses the exact rendered plot width.
+    const hTopScale = horizontal ? (topOnly ? primary : dualH ? secondary : null) : null;
+    const hShowBottom = horizontal && !topOnly;
+    let hBottomRow: { labels: string[]; widths: number[]; mask: boolean[] } | null = null;
+    let hTopRow: { labels: string[]; widths: number[]; mask: boolean[] } | null = null;
+    let hPadR = DEFAULT_PAD_R;
+    if (horizontal) {
+        const xSpec = axisFontSpec(m.fonts, 'xlabels', rootSize, rootFamily);
+        const x2Spec = axisFontSpec(m.fonts, 'x2labels', rootSize, rootFamily, 'xlabels');
+        const hAvail = box && box.plotW > 0 ? Math.max(0, box.plotW - ycatsW - DEFAULT_PAD_R) : 0;
+        const hRowData = (sc: Scale, spec: { font: string; px: number }): { labels: string[]; widths: number[]; mask: boolean[] } => {
+            const ordered = [...sc.ticks].reverse();
+            const labels = ordered.map((t) => fmtTick(t, sc));
+            const widths = labels.map((s) => measureTextWidth(s, spec.font, spec.px));
+            return { labels, widths, mask: thinTickMask(widths, hAvail, 10, zeroIdxOf(ordered)) };
+        };
+        hBottomRow = hShowBottom && m.xlabels ? hRowData(primary, xSpec) : null;
+        hTopRow = hTopScale && m.x2labels ? hRowData(hTopScale, x2Spec) : null;
+        for (const row of [hBottomRow, hTopRow]) {
+            if (row && row.widths.length) hPadR = Math.max(hPadR, Math.ceil(row.widths[row.widths.length - 1] / 2) + 2);
         }
-        const colsW = Math.max(40, box.plotW - gutters.left - gutters.right);
-        const slotW = colsW / n;
-        const slotCount = barSeries.length;
-        const barslotW = Math.max(2, (0.6 * slotW - 3 * (slotCount - 1)) / slotCount);
-        const barW = barslotW * 0.8;
-        const barCx = (col: number, slot: number): number =>
-            col * slotW + 0.2 * slotW + slot * (barslotW + 3) + barslotW / 2;
+    }
+
+    // Shared bar span math (used by both LabelScene and renderBars so bar
+    // positions are computed once for stacked, percent, grouped and mirrored bars).
+    const barSpans = (i: number, grp: NormSeries[]): Array<{ s: NormSeries; pt: NormPoint; sc: Scale; bottom: number; len: number }> => {
+        const colTot = grp.reduce((sum, s) => sum + (s.points[i] && !s.points[i].gap ? s.points[i].value : 0), 0);
+        let accPos = 0;
+        let accNeg = 0;
+        const out: Array<{ s: NormSeries; pt: NormPoint; sc: Scale; bottom: number; len: number }> = [];
+        for (const s of grp) {
+            const pt = s.points[i];
+            if (!pt || pt.gap) continue;
+            const sc = scaleOf(s);
+            const v = pt.value;
+            let len: number;
+            let bottom: number;
+            if (percent) { len = colTot > 0 ? (v / colTot) * 100 : 0; bottom = accPos; accPos += len; }
+            else if (stacked) {
+                const base = sc.rev ? 100 - sc.basePct : sc.basePct;
+                len = (Math.abs(v) / sc.range) * 100;
+                if (v >= 0) { bottom = base + accPos; accPos += len; }
+                else { bottom = base - accNeg - len; accNeg += len; }
+            } else {
+                const cv = Math.max(sc.lo, Math.min(sc.hi, v));
+                const a = sc.frac(Math.min(cv, sc.baseV)) * 100;
+                const b = sc.frac(Math.max(cv, sc.baseV)) * 100;
+                bottom = Math.min(a, b);
+                len = Math.abs(b - a);
+            }
+            if (sc.rev && (percent || stacked)) bottom = 100 - bottom - len;
+            out.push({ s, pt, sc, bottom, len });
+        }
+        return out;
+    };
+
+    const markerBoxMap = new Map<string, ObsBox>();
+    const barRectMap = new Map<string, ObsBar>();
+    const labelScene: LabelScene | null = ((): LabelScene | null => {
+        const anyLbl = barSeries.some((s) => showLabels(s, m)) || lineSeries.some((s) => showLabels(s, m));
+        if (!anyLbl || !box || box.plotW <= 0 || plotH <= 0 || !n) return null;
         const valSpec = axisFontSpec(m.fonts, null, rootSize, rootFamily, undefined, 0.7, true);
         const segs: ObsSeg[] = [];
         const boxes: ObsBox[] = [];
         const barRects: ObsBar[] = [];
+        const lineLabels: ObsBox[] = [];
+        const hasTopHeader = !!(m.title || m.subtitle) && m.titleposition !== 'bottom';
+        const plotW = horizontal ? Math.max(40, box.plotW - ycatsW - hPadR) : Math.max(40, box.plotW - gutters.left - gutters.right);
+        const slotCount = dualStackedBars ? 2 : stacked ? 1 : Math.max(1, barSeries.length);
+        const groups = dualStackedBars ? [leftBars, rightBars] : stacked ? [barSeries] : barSeries.map((s) => [s]);
+        const slotW = plotW / n;
+        const barslotW = Math.max(2, (0.6 * slotW - 3 * (slotCount - 1)) / slotCount);
+        const barW = stacked ? Math.min(56, dualStackedBars ? barslotW * 0.8 : 0.8 * slotW) : barslotW * 0.8;
+        const rowH = plotH / n;
+        const barslotH = rowH / slotCount;
+        const hFrac = stacked ? 0.48 : mirror ? 0.68 : (slotCount === 1 ? 0.48 : 0.8);
+        const barH = (stacked || mirror ? rowH : barslotH) * hFrac;
+
         for (let j = 0; j < n; j++) {
-            for (let bi = 0; bi < barSeries.length; bi++) {
-                const bs = barSeries[bi];
-                const pt = bs.points[j];
-                if (!pt || pt.gap) continue;
-                const sc = scaleOf(bs);
-                const cv = Math.max(sc.lo, Math.min(sc.hi, pt.value));
-                const a = sc.frac(Math.min(cv, sc.baseV)) * 100;
-                const b = sc.frac(Math.max(cv, sc.baseV)) * 100;
-                const bottom = Math.min(a, b);
-                const len = Math.abs(b - a);
-                const cx = barCx(j, bi);
-                barRects.push({
-                    col: j,
-                    slot: bi,
-                    l: cx - barW / 2,
-                    r: cx + barW / 2,
-                    t: (1 - (bottom + len) / 100) * plotH,
-                    b: (1 - bottom / 100) * plotH,
-                });
-            }
+            const vi = m.yreverse ? n - 1 - j : j;
+            groups.forEach((grp, slot) => {
+                for (const { s, pt, sc, bottom, len } of barSpans(j, grp)) {
+                    const neg = (pt.value < sc.baseV) !== sc.rev;
+                    let rect: ObsBar;
+                    if (horizontal) {
+                        const t = stacked || mirror
+                            ? vi * rowH + rowH * ((1 - hFrac) / 2)
+                            : vi * rowH + slot * barslotH + barslotH * ((1 - hFrac) / 2);
+                        rect = { col: j, slot, neg, color: s.color, l: (bottom / 100) * plotW, r: ((bottom + len) / 100) * plotW, t, b: t + barH };
+                    } else {
+                        const cx = stacked && !dualStackedBars
+                            ? (j + 0.5) * slotW
+                            : j * slotW + 0.2 * slotW + slot * (barslotW + 3) + barslotW / 2;
+                        rect = { col: j, slot, neg, color: s.color, l: cx - barW / 2, r: cx + barW / 2, t: (1 - (bottom + len) / 100) * plotH, b: (1 - bottom / 100) * plotH };
+                    }
+                    barRects.push(rect);
+                    barRectMap.set(`${j}:${sIndex(s)}`, rect);
+                }
+            });
         }
         const pushRun = (run: Array<[number, number]>, ls: NormSeries, pad: number): void => {
             if (run.length < 2) return;
@@ -811,88 +888,69 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                 }
             }
         };
-        for (const ls of lineSeries) {
-            const sc = scaleOf(ls);
-            const pad = (ls.width || 2) / 2 + 3;
-            const showMk = ls.markers != null ? ls.markers : m.markers;
-            const mkR = (ls.markersize != null ? ls.markersize : 4.5) + 3;
-            const showLbl = showLabels(ls, m);
-            const lh = Math.ceil(valSpec.px * 1.25);
-            let run: Array<[number, number]> = [];
-            for (let j = 0; j < n; j++) {
-                const p = ls.points[j];
-                if (!p || p.gap) {
-                    if (run.length && !ls.connectgaps) { pushRun(run, ls, pad); run = []; }
-                    continue;
+        if (!horizontal && !stackedArea) {
+            for (const ls of lineSeries) {
+                const sc = scaleOf(ls);
+                const pad = (ls.width || 2) / 2 + 3;
+                const showMk = ls.markers != null ? ls.markers : m.markers;
+                const mkR = (ls.markersize != null ? ls.markersize : 4.5) + 1.5;
+                let run: Array<[number, number]> = [];
+                for (let j = 0; j < n; j++) {
+                    const p = ls.points[j];
+                    if (!p || p.gap) {
+                        if (run.length && !ls.connectgaps) { pushRun(run, ls, pad); run = []; }
+                        continue;
+                    }
+                    const px = (colCenter(j) / 100) * plotW;
+                    const py = (1 - sc.frac(p.value)) * plotH;
+                    run.push([px, py]);
+                    if (showMk) {
+                        const mb: ObsBox = { l: px - mkR, t: py - mkR, r: px + mkR, b: py + mkR };
+                        boxes.push(mb);
+                        markerBoxMap.set(`${sIndex(ls)}:${j}`, mb);
+                    }
+                    if (showLabels(ls, m)) {
+                        const lw = measureTextWidth(fmt(p.value), valSpec.font, valSpec.px);
+                        const lh = Math.ceil(valSpec.px * 1.25);
+                        lineLabels.push({ l: px - lw / 2, t: py - 7 - lh, r: px + lw / 2, b: py - 7 });
+                    }
                 }
-                const px = (colCenter(j) / 100) * colsW;
-                const py = (1 - sc.frac(p.value)) * plotH;
-                run.push([px, py]);
-                if (showMk) boxes.push({ l: px - mkR, t: py - mkR, r: px + mkR, b: py + mkR });
-                if (showLbl) {
-                    const lw = measureTextWidth(fmt(p.value), valSpec.font, valSpec.px);
-                    boxes.push({ l: px - lw / 2 - 2, t: py - 7 - lh - 2, r: px + lw / 2 + 2, b: py - 7 + 2 });
-                }
+                if (run.length) pushRun(run, ls, pad);
             }
-            if (run.length) pushRun(run, ls, pad);
         }
-        const hasTopHeader = !!(m.title || m.subtitle) && m.titleposition !== 'bottom';
-        const topClearance = hasTopHeader ? 22 : 16;
-        return { segs, boxes, bars: barRects, placedLabels: [], colsW, plotH, topClearance, barW, barCx, valFont: valSpec.font, valPx: valSpec.px };
+        const bounds: ObsBox = horizontal
+            ? { l: 0, r: plotW + hPadR - 2, t: hasTopHeader || !!(hTopScale && (m.x2title || m.x2labels)) ? -6 : 0, b: plotH }
+            : { l: -(gutters.left - 2), r: plotW + gutters.right - 2, t: -(hasTopHeader ? 22 : 16) + 2, b: plotH };
+        return { horizontal, segs, boxes, bars: barRects, placedLabels: [], lineLabels, bounds, valFont: valSpec.font, valPx: valSpec.px };
     })();
 
     const column = (i: number): View => {
         const cat = m.categories[i] != null ? m.categories[i] : '';
 
-        const renderBars = (bars: NormSeries[], slotIdx = 0): Array<View | false> => {
-            const colTot = bars.reduce((sum, s) => sum + (s.points[i] && !s.points[i].gap ? s.points[i].value : 0), 0);
-            let accPos = 0; // running offsets for stacked segments (% of plot)
-            let accNeg = 0;
-            return bars.map((s) => {
-                const pt = s.points[i];
-                if (!pt || pt.gap) return false;
-                const sc = scaleOf(s);
+        const renderBars = (bars: NormSeries[], slotIdx = 0): Array<View | false> =>
+            barSpans(i, bars).map(({ s, pt, sc, bottom, len }) => {
                 const v = pt.value;
-                let len: number;
-                let bottom: number;
-                if (percent) {
-                    len = colTot > 0 ? (v / colTot) * 100 : 0;
-                    bottom = accPos;
-                    accPos += len;
-                } else if (stacked) {
-                    // built upwards from the unreversed baseline, flipped below
-                    const base = sc.rev ? 100 - sc.basePct : sc.basePct;
-                    len = (Math.abs(v) / sc.range) * 100;
-                    if (v >= 0) { bottom = base + accPos; accPos += len; }
-                    else { bottom = base - accNeg - len; accNeg += len; }
-                } else {
-                    // frac already carries the reversal: order the two ends
-                    const cv = Math.max(sc.lo, Math.min(sc.hi, v));
-                    const a = sc.frac(Math.min(cv, sc.baseV)) * 100;
-                    const b = sc.frac(Math.max(cv, sc.baseV)) * 100;
-                    bottom = Math.min(a, b);
-                    len = Math.abs(b - a);
-                }
-                if (sc.rev && (percent || stacked)) bottom = 100 - bottom - len;
-
                 const share = percent ? Math.round(len) : null;
                 const tipName = cat ? cat + ' · ' + s.name : s.name;
                 const tipValue = share != null ? fmt(v) + ' (' + share + '%)' : fmt(v);
-                const showLabel = showLabels(s, m) && v !== 0 && (!stacked || len >= 9);
                 const labelText = share != null ? share + '%' : fmt(v);
                 const neg = (v < sc.baseV) !== sc.rev;
-                const placed = showLabel && lineObs
-                    ? placeComboBarLabel(
-                        lineObs,
-                        i,
-                        slotIdx,
-                        (1 - (bottom + len) / 100) * lineObs.plotH,
-                        (1 - bottom / 100) * lineObs.plotH,
-                        neg,
-                        labelText,
-                        s.color,
-                    )
-                    : null;
+                let showLabel = showLabels(s, m) && v !== 0 && (!stacked || labelScene != null || len >= 9);
+                let placed: BarLabelPlacement | null = null;
+                if (showLabel && labelScene) {
+                    const rect = barRectMap.get(`${i}:${sIndex(s)}`);
+                    if (rect && stacked) {
+                        const lw = measureTextWidth(labelText, labelScene.valFont, labelScene.valPx);
+                        const lh = Math.ceil(labelScene.valPx * 1.25);
+                        const lbox: ObsBox = { l: (rect.l + rect.r - lw) / 2, t: (rect.t + rect.b - lh) / 2, r: (rect.l + rect.r + lw) / 2, b: (rect.t + rect.b + lh) / 2 };
+                        if (!(rect.r - rect.l >= lw + 6 && rect.b - rect.t >= lh + 2 && !hitsScene(labelScene, lbox, i, slotIdx, false) && tryPlaceBox(labelScene.placedLabels, lbox, labelScene.bounds, 1.5))) {
+                            showLabel = false;
+                        }
+                    } else if (rect) {
+                        placed = placeBarLabel(labelScene, rect, neg, labelText, s.color);
+                        if (placed && placed.hidden) showLabel = false;
+                    }
+                }
                 // bottom/height map to the value axis; horizontal swaps them to left/width
                 const barStyle = horizontal
                     ? css({ left: bottom + '%', width: len + '%', background: s.color, boxShadow: outline(s.bordercolor, s.borderwidth) })
@@ -910,10 +968,9 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                         data-inside="${placed && placed.inside ? 'true' : false}"
                         data-backed="${placed && placed.backed ? 'true' : false}"
                         data-reloc="${placed && placed.reloc ? 'true' : false}"
-                        style="${placed && Object.keys(placed.style).length ? css(placed.style) : false}">${labelText}</span>` : false
+                        style="${placed && placed.style && Object.keys(placed.style).length ? css(placed.style) : false}">${labelText}</span>` : false
                 }</div>`;
             });
-        };
 
         // Stacked: all bars on one axis share one slot; when bars span both
         // vertical axes, each axis stacks in its own barslot so two scales
@@ -1036,12 +1093,16 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                 // without markers (streams stay unlabelled: soft ribbons);
                 // 100%-stacked shows the share like the stacked bars
                 if (showLabels(s, m) && !stream) {
+                    const saW = box && box.plotW > 0 ? Math.max(40, box.plotW - gutters.left - gutters.right) : 0;
                     for (let i = 0; i < n; i++) {
                         const p = s.points[i];
                         if (!p || p.gap) continue;
                         const [x, y] = topPts[i];
                         const text = percent ? Math.round((p.value / (colTotal(i) || 1)) * 100) + '%' : fmt(p.value);
-                        markers.push(pointLabel(x, y, text, dim));
+                        if (labelScene && saW > 0) {
+                            const res = placePointLabel(labelScene, (x / 100) * saW, (y / 100) * plotH, text);
+                            if (res) markers.push(pointLabel(x, y, text, dim, res.pos === 'below', res.backed));
+                        } else markers.push(pointLabel(x, y, text, dim));
                     }
                 }
             }
@@ -1111,22 +1172,30 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                         onclick="${() => ctx.fire({ ...p, color: s.color }, sIndex(s), i)}"></span>`);
                 }
             }
-            // value labels: one above every point of every series, markers
-            // or not (Excel's "show value"); the tooltip still covers hover
             if (showLabels(s, m)) {
+                const lW = box && box.plotW > 0 ? Math.max(40, box.plotW - gutters.left - gutters.right) : 0;
                 for (let i = 0; i < n; i++) {
                     const p = s.points[i];
                     if (!p || p.gap) continue;
                     const [x, y] = xy(i, p.value);
-                    markers.push(pointLabel(x, y, fmt(p.value), dim));
+                    const text = fmt(p.value);
+                    if (labelScene && lW > 0) {
+                        const res = placePointLabel(labelScene, (x / 100) * lW, (y / 100) * plotH, text, markerBoxMap.get(`${sIndex(s)}:${i}`));
+                        if (res) markers.push(pointLabel(x, y, text, dim, res.pos === 'below', res.backed));
+                    } else markers.push(pointLabel(x, y, text, dim));
                 }
             }
         }
-        // separate colliding end labels: sort by y and enforce a minimum
-        // vertical spread so two lines ending together stay readable
+        // separate colliding end labels: sort by y and enforce a measured
+        // vertical spread within 3..97% so lines ending together stay clear
         endLabels.sort((a, b) => a.y - b.y);
+        const endGap = plotH > 0 ? Math.max(7, ((Math.ceil(11 * 1.25) + 2) / plotH) * 100) : 7;
         for (let i = 1; i < endLabels.length; i++) {
-            if (endLabels[i].y - endLabels[i - 1].y < 7) endLabels[i].y = endLabels[i - 1].y + 7;
+            if (endLabels[i].y - endLabels[i - 1].y < endGap) endLabels[i].y = endLabels[i - 1].y + endGap;
+        }
+        if (endLabels.length && endLabels[endLabels.length - 1].y > 97) {
+            endLabels[endLabels.length - 1].y = 97;
+            for (let i = endLabels.length - 2; i >= 0; i--) endLabels[i].y = Math.max(3, Math.min(endLabels[i].y, endLabels[i + 1].y - endGap));
         }
         for (const e of endLabels) {
             markers.push(html`<span class="lm-chart-line-endlabel" data-dim="${e.dim}"
@@ -1170,13 +1239,30 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
             .filter((tk) => tk.v >= xmin - 1e-6 && tk.v <= xmax + 1e-6)
             .map((tk) => ({ pos: xAt(tk.v), label: typeof xfmtFn === 'function' ? String(xfmtFn(tk.v)) : tk.label }))
         : [];
+    let xTimePlotW = box && box.plotW > 0 ? Math.max(40, box.plotW - gutters.left - gutters.right) : 0;
+    const xTimeShown = ((): typeof xTicks => {
+        if (!continuousX || xTimePlotW <= 0 || xTicks.length < 2) return xTicks;
+        const xSp = axisFontSpec(m.fonts, 'xlabels', box!.fontSize, box!.fontFamily);
+        const ws = xTicks.map((tk) => measureTextWidth(tk.label, xSp.font, xSp.px));
+        const lastIdx = xTicks.length - 1;
+        if (!rightGap) {
+            const over = Math.ceil((xTicks[lastIdx].pos / 100) * xTimePlotW + ws[lastIdx] / 2 - xTimePlotW + 4);
+            if (over > gutters.right) { gutters.vars['--lm-chart-pad-r'] = over + 'px'; xTimePlotW = Math.max(40, box!.plotW - gutters.left - over); }
+        }
+        for (let d = 1; d <= lastIdx; d++) {
+            const count = Math.floor(lastIdx / d) + 1;
+            const idxs = Array.from({ length: count }, (_, k) => Math.round((k * lastIdx) / (count - 1)));
+            if (idxs.every((idx, k) => k === 0 || (xTicks[idxs[k - 1]].pos / 100) * xTimePlotW + ws[idxs[k - 1]] / 2 + 6 <= (xTicks[idx].pos / 100) * xTimePlotW - ws[idx] / 2)) return idxs.map((i) => xTicks[i]);
+        }
+        return [xTicks[0], xTicks[lastIdx]];
+    })();
     // always rendered: gridlines: false hides it in CSS, where xaxis.grid.show can override
     const xGrid = continuousX
         ? html`<div class="lm-chart-xgrid" data-off="${m.gridlines ? false : 'true'}">${xTicks.map(
             (tk) => html`<div class="lm-chart-vline" style="${css({ left: tk.pos.toFixed(2) + '%' })}"></div>`)}</div>`
         : false;
     const xTimeAxis = continuousX
-        ? html`<div class="lm-chart-xtime">${xTicks.map(
+        ? html`<div class="lm-chart-xtime">${xTimeShown.map(
             (tk) => html`<div class="lm-chart-xtick" style="${css({ left: tk.pos.toFixed(2) + '%' })}"><span>${tk.label}</span></div>`)}</div>`
         : false;
 
@@ -1355,31 +1441,29 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
     // ---- horizontal orientation: categories on the y-axis, values on x ----
     if (horizontal) {
         const vticks = [...ticks].reverse(); // lo → hi, left to right
-        // an axis with no visible series is not drawn
-        const topScale = topOnly ? primary : dualH ? secondary : null;
-        const showBottom = !topOnly;
-        const xSpec = axisFontSpec(m.fonts, 'xlabels', rootSize, rootFamily);
-        const x2Spec = axisFontSpec(m.fonts, 'x2labels', rootSize, rootFamily, 'xlabels');
-        const hAvail = box && box.plotW > 0 ? Math.max(0, box.plotW - ycatsW - 10) : 0;
-        const hRowData = (sc: Scale, spec: { font: string; px: number }): { labels: string[]; widths: number[]; mask: boolean[] } => {
-            const ordered = [...sc.ticks].reverse();
-            const labels = ordered.map((t) => fmtTick(t, sc));
-            const widths = labels.map((s) => measureTextWidth(s, spec.font, spec.px));
-            const mask = thinTickMask(widths, hAvail, 10, zeroIdxOf(ordered));
-            return { labels, widths, mask };
-        };
-        const bottomRow = showBottom && m.xlabels ? hRowData(primary, xSpec) : null;
-        const topRow = topScale && m.x2labels ? hRowData(topScale, x2Spec) : null;
-        // reserve right padding so the centred rightmost value tick (always kept by thinTickMask) stays inside the chart
-        let padR = 10;
-        for (const row of [bottomRow, topRow]) {
-            if (row && row.widths.length) padR = Math.max(padR, Math.ceil(row.widths[row.widths.length - 1] / 2) + 2);
-        }
-        // value tick row of one scale (lo → hi, left to right); the top one
-        // is the x2axis (the axis: 'right' series)
+        const topScale = hTopScale;
+        const showBottom = hShowBottom;
+        const bottomRow = hBottomRow;
+        const topRow = hTopRow;
+        const padR = hPadR;
         const valueRow = (row: { labels: string[]; mask: boolean[] }, top: boolean): View => html`<div class="lm-chart-xvalues"
             data-top="${top ? 'true' : false}">${row.labels.map(
             (lbl, i) => html`<div class="lm-chart-xval">${row.mask[i] ? html`<span>${lbl}</span>` : false}</div>`)}</div>`;
+        const ycatLabels = Array.from({ length: n }, (_, i) => (m.categories[i] != null ? String(m.categories[i]) : ''));
+        let ycatMask = ycatLabels.map(() => true);
+        let ycatThinned = false;
+        if (m.ylabels && hYSpec && plotH > 0 && n > 1) {
+            const textW = Math.max(20, ycatsW - 8);
+            const rowH = plotH / n;
+            const heights = ycatLabels.map((s) => (wrappedLineCount(s, textW, hYSpec.font, hYSpec.px, true) - 1) * hYSpec.px * 1.2 + hYSpec.px * 1.1);
+            if (!heights.every((h) => h <= rowH + 0.5)) {
+                ycatMask = thinTickMask(heights, plotH, 4, -1, 'slot-flush');
+                ycatThinned = ycatMask.some((v) => !v);
+            }
+        }
+        const yEdge = (i: number): string | false => (
+            !ycatThinned ? false : i === (m.yreverse ? n - 1 : 0) ? 'start' : i === (m.yreverse ? 0 : n - 1) ? 'end' : false
+        );
         const hVars: Record<string, string> = { '--lm-ycats-w': ycatsW + 'px' };
         if (padR > 10) hVars['--lm-chart-pad-r'] = padR + 'px';
         return html`<div class="lm-chart-plotblock" data-orient="h" style="${css(hVars)}">
@@ -1389,8 +1473,8 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                     ${topScale && m.x2title ? html`<div class="lm-chart-xtitle lm-chart-xtitle-h lm-chart-x2title">${m.x2title}</div>` : false}
                     ${topRow ? valueRow(topRow, true) : false}
                     <div class="lm-chart-harea">
-                        ${m.ylabels ? html`<div class="lm-chart-ycats" data-reverse="${m.yreverse ? 'true' : false}">${Array.from({ length: n }, (_, i) =>
-                            html`<div class="lm-chart-ycat">${m.categories[i] != null ? m.categories[i] : ''}</div>`)}</div>` : false}
+                        ${m.ylabels ? html`<div class="lm-chart-ycats" data-reverse="${m.yreverse ? 'true' : false}">${ycatLabels.map((lbl, i) =>
+                            html`<div class="lm-chart-ycat" data-edge="${yEdge(i)}">${ycatMask[i] ? lbl : ''}</div>`)}</div>` : false}
                         <div class="lm-chart-plot" data-orient="h">
                             <div class="lm-chart-grid" data-orient="h" data-off="${m.gridlines ? false : 'true'}">${vticks.map(
                                 (t) => html`<div class="lm-chart-gridline" data-zero="${Math.abs(t - baseV) < 1e-9 ? 'true' : false}"></div>`,
@@ -1491,34 +1575,54 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
     // xaxis.reverse: the running total keeps the data order, only the
     // drawing runs right to left
     const shown = m.xreverse ? [...steps].reverse() : steps;
-    const cols = shown.map((s) => {
+    const { leftMask: wfMask, gutters: wfGutters } = measureYAxes(m, ctx, m.ylabels, sc.ticks, ctx.fmt);
+    const wfCatAxis = m.xlabels ? buildCatAxis(m, ctx, shown.map((s) => s.name || ''), wfGutters, false) : false;
+    const wfBox = ctx.metrics.value;
+    const wfPlotW = wfBox && wfBox.plotW > 0 ? Math.max(40, wfBox.plotW - wfGutters.left - wfGutters.right) : 0;
+    const wfScene: LabelScene | null = m.labels && wfBox && wfPlotW > 0 && wfBox.plotH > 0 && n ? (() => {
+        const slotW = wfPlotW / n;
+        const barW = Math.max(2, 0.6 * slotW) * 0.8;
+        const valSpec = axisFontSpec(m.fonts, null, wfBox.fontSize, wfBox.fontFamily, undefined, 0.7, true);
+        const topClr = !!(m.title || m.subtitle) && m.titleposition !== 'bottom' ? 22 : 16;
+        return {
+            horizontal: false, segs: [], boxes: [], placedLabels: [],
+            bars: shown.map((s, i) => ({
+                col: i, slot: 0, neg: !s.total && s.delta < 0, color: colorOf(s),
+                l: (i + 0.5) * slotW - barW / 2, r: (i + 0.5) * slotW + barW / 2,
+                t: (1 - frac(Math.max(s.base, s.top))) * wfBox.plotH, b: (1 - frac(Math.min(s.base, s.top))) * wfBox.plotH,
+            })),
+            bounds: { l: -(wfGutters.left - 2), r: wfPlotW + wfGutters.right - 2, t: -topClr + 2, b: wfBox.plotH },
+            valFont: valSpec.font, valPx: valSpec.px,
+        };
+    })() : null;
+    const cols = shown.map((s, i) => {
         const a = frac(Math.min(s.base, s.top)) * 100;
         const b = frac(Math.max(s.base, s.top)) * 100;
         const color = colorOf(s);
         const bc = borderOf(s);
-        // a total reads as its value, a step as a signed delta
         const text = s.total ? ctx.fmt(s.top) : (s.delta >= 0 ? '+' : '') + ctx.fmt(s.delta);
+        const placed = wfScene ? placeBarLabel(wfScene, wfScene.bars[i], false, text, color) : null;
         return html`<div class="lm-chart-col">
             <div class="lm-chart-stack">
                 <div class="lm-chart-barslot"><div class="lm-chart-bar" data-total="${s.total ? 'true' : false}"
                     style="${css({ bottom: a.toFixed(2) + '%', height: (b - a).toFixed(2) + '%', background: color, boxShadow: outline(bc, widthOf(s)) })}"
                     onmousemove="${(e: MouseEvent) => ctx.showTip(e, s.name || '', [{ name: '', value: text, color, border: bc }])}"
                     onmouseleave="${ctx.hideTip}">${
-                    m.labels ? html`<span class="lm-chart-value">${text}</span>` : false
+                    m.labels && !(placed && placed.hidden) ? html`<span class="lm-chart-value"
+                        data-inside="${placed && placed.inside ? 'true' : false}"
+                        data-backed="${placed && placed.backed ? 'true' : false}"
+                        data-reloc="${placed && placed.reloc ? 'true' : false}"
+                        style="${placed && placed.style && Object.keys(placed.style).length ? css(placed.style) : false}">${text}</span>` : false
                 }</div></div>
             </div>
         </div>`;
     });
-    // Highcharts-style connectors: a dashed line from each bar's end level
-    // across to the next bar (the running-total handoff)
     const links = steps.slice(0, -1).map((s, i) => html`<div class="lm-chart-wf-link"
         style="${css({
             top: (100 - frac(s.top) * 100).toFixed(2) + '%',
             left: ((((m.xreverse ? n - 2 - i : i) + 0.74) / n) * 100).toFixed(2) + '%',
             width: ((0.52 / n) * 100).toFixed(2) + '%',
         })}"></div>`);
-    const { leftMask: wfMask, gutters: wfGutters } = measureYAxes(m, ctx, m.ylabels, sc.ticks, ctx.fmt);
-    const wfCatAxis = m.xlabels ? buildCatAxis(m, ctx, shown.map((s) => s.name || ''), wfGutters, false) : false;
     return html`<div class="lm-chart-plotblock" style="${Object.keys(wfGutters.vars).length ? css(wfGutters.vars) : false}">
         <div class="lm-chart-area">
             ${m.ytitle ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}
@@ -1562,6 +1666,25 @@ const cartesianFrame = (m: Model, ticksDesc: number[], n: number, colMark: (i: n
     </div>`;
 };
 
+/** Shared `tryPlaceBox` label placer for discrete column charts (OHLC, boxplot, range, lollipop). */
+const colLabelPlacer = (m: Model, ctx: RenderCtx, n: number, em = 0.65) => {
+    const box = ctx.metrics.value;
+    const w = box && box.plotW > 0 ? Math.max(40, box.plotW - (m.ylabels ? 54 : 20)) : 0;
+    const h = box && box.plotH > 0 ? box.plotH : 0;
+    const sp = axisFontSpec(m.fonts, null, box ? box.fontSize : 16, box ? box.fontFamily : DEFAULT_CHART_FONT, undefined, em, true);
+    const lh = Math.ceil(sp.px * 1.25);
+    const placed: ObsBox[] = [];
+    const bounds: ObsBox | null = w > 0 && h > 0 ? { l: -2, t: -lh - 6, r: w + 2, b: h + lh + 6 } : null;
+    return (i: number, yPct: number, text: string, pos: 'hi' | 'md' | 'lo'): boolean => {
+        if (!bounds || n <= 0) return true;
+        const cx = ((i + 0.5) / n) * w;
+        const cy = (yPct / 100) * h;
+        const lw = measureTextWidth(text, sp.font, sp.px);
+        const t = pos === 'hi' ? cy - lh - 3 : pos === 'lo' ? cy + 3 : cy - lh / 2;
+        return tryPlaceBox(placed, { l: cx - lw / 2, t, r: cx + lw / 2, b: t + lh }, bounds, 1.5);
+    };
+};
+
 /* ----- candlestick / OHLC ----- */
 export const ohlcChart = (m: Model, ctx: RenderCtx): View => {
     const pts = m.series[0] ? m.series[0].points : [];
@@ -1586,6 +1709,7 @@ export const ohlcChart = (m: Model, ctx: RenderCtx): View => {
         const edge = (kind && kind.bordercolor) || body;
         return { body, edge, width: kind && kind.borderwidth != null ? kind.borderwidth : 1, wick: (ser && ser.bordercolor) || edge };
     };
+    const putVal = colLabelPlacer(m, ctx, n);
     const colMark = (i: number): View | false => {
         const p = pts[i];
         if (!p || p.gap || p.extra.length < 4) return false;
@@ -1596,11 +1720,12 @@ export const ohlcChart = (m: Model, ctx: RenderCtx): View => {
         const bb = yf(Math.min(o, c));
         const tip = (e: MouseEvent): void => ctx.showTip(e, m.categories[i] != null ? String(m.categories[i]) : '',
             [{ name: 'O', value: ctx.fmt(o), color, border: edge }, { name: 'H', value: ctx.fmt(h), color, border: edge }, { name: 'L', value: ctx.fmt(l), color, border: edge }, { name: 'C', value: ctx.fmt(c), color, border: edge }]);
+        const hTxt = ctx.fmt(h), lTxt = ctx.fmt(l);
         return html`<div class="lm-chart-ohlc" onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}">
             <div class="lm-chart-ohlc-wick" style="${css({ top: yf(h) + '%', height: (yf(l) - yf(h)) + '%', background: wick })}"></div>
             <div class="lm-chart-ohlc-body" style="${css({ top: bt + '%', height: Math.max(0.6, bb - bt) + '%', background: m.type === 'ohlc' ? 'none' : body, borderColor: edge, borderWidth: width })}"></div>
-            ${m.labels ? html`<span class="lm-chart-ohlc-val" data-pos="hi" style="${css({ top: yf(h) + '%' })}">${ctx.fmt(h)}</span>
-                <span class="lm-chart-ohlc-val" data-pos="lo" style="${css({ top: yf(l) + '%' })}">${ctx.fmt(l)}</span>` : false}
+            ${m.labels && putVal(i, yf(h), hTxt, 'hi') ? html`<span class="lm-chart-ohlc-val" data-pos="hi" style="${css({ top: yf(h) + '%' })}">${hTxt}</span>` : false}
+            ${m.labels && putVal(i, yf(l), lTxt, 'lo') ? html`<span class="lm-chart-ohlc-val" data-pos="lo" style="${css({ top: yf(l) + '%' })}">${lTxt}</span>` : false}
         </div>`;
     };
     return cartesianFrame(m, [...sc.ticks].reverse(), n, colMark, ctx);
@@ -1620,21 +1745,23 @@ export const boxplotChart = (m: Model, ctx: RenderCtx): View => {
     const color = (m.series[0] && m.series[0].color) || PALETTES.lemonade[0];
     // lerpColor needs hex; non-hex custom colours fall back to the default
     const fillBase = /^#/.test(color) ? color : PALETTES.lemonade[0];
+    const putVal = colLabelPlacer(m, ctx, n);
     const colMark = (i: number): View | false => {
         const p = pts[i];
         if (!p || p.gap || p.extra.length < 5) return false;
         const [mn, q1, md, q3, mx] = p.extra;
         const tip = (e: MouseEvent): void => ctx.showTip(e, m.categories[i] != null ? String(m.categories[i]) : '',
             [{ name: 'max', value: ctx.fmt(mx), color }, { name: 'Q3', value: ctx.fmt(q3), color }, { name: 'median', value: ctx.fmt(md), color }, { name: 'Q1', value: ctx.fmt(q1), color }, { name: 'min', value: ctx.fmt(mn), color }]);
+        const mxTxt = ctx.fmt(mx), mdTxt = ctx.fmt(md), mnTxt = ctx.fmt(mn);
         return html`<div class="lm-chart-box" onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}">
             <div class="lm-chart-box-whisker" style="${css({ top: yf(mx) + '%', height: (yf(mn) - yf(mx)) + '%' })}"></div>
             <div class="lm-chart-box-cap" style="${css({ top: yf(mx) + '%' })}"></div>
             <div class="lm-chart-box-cap" style="${css({ top: yf(mn) + '%' })}"></div>
             <div class="lm-chart-box-rect" style="${css({ top: yf(q3) + '%', height: (yf(q1) - yf(q3)) + '%', borderColor: color, background: lerpColor('#ffffff', fillBase, 0.12) })}"></div>
             <div class="lm-chart-box-median" style="${css({ top: yf(md) + '%', background: color })}"></div>
-            ${m.labels ? html`<span class="lm-chart-box-val" data-pos="hi" style="${css({ top: yf(mx) + '%' })}">${ctx.fmt(mx)}</span>
-                <span class="lm-chart-box-val" data-pos="md" style="${css({ top: yf(md) + '%' })}">${ctx.fmt(md)}</span>
-                <span class="lm-chart-box-val" data-pos="lo" style="${css({ top: yf(mn) + '%' })}">${ctx.fmt(mn)}</span>` : false}
+            ${m.labels && putVal(i, yf(mx), mxTxt, 'hi') ? html`<span class="lm-chart-box-val" data-pos="hi" style="${css({ top: yf(mx) + '%' })}">${mxTxt}</span>` : false}
+            ${m.labels && putVal(i, yf(md), mdTxt, 'md') ? html`<span class="lm-chart-box-val" data-pos="md" style="${css({ top: yf(md) + '%' })}">${mdTxt}</span>` : false}
+            ${m.labels && putVal(i, yf(mn), mnTxt, 'lo') ? html`<span class="lm-chart-box-val" data-pos="lo" style="${css({ top: yf(mn) + '%' })}">${mnTxt}</span>` : false}
         </div>`;
     };
     return cartesianFrame(m, [...sc.ticks].reverse(), n, colMark, ctx);
@@ -1658,6 +1785,7 @@ export const rangeChart = (m: Model, ctx: RenderCtx): View => {
 
     // each category gets a full-height mark: a floating bar (column-range) or
     // a transparent hit strip (area-range), both carrying tooltip + value labels
+    const putVal = colLabelPlacer(m, ctx, n);
     const colMark = (i: number): View | false => {
         const p = pts[i];
         if (!p || p.gap || p.extra.length < 2) return false;
@@ -1667,10 +1795,7 @@ export const rangeChart = (m: Model, ctx: RenderCtx): View => {
         const yLo = yf(low);
         const cat = m.categories[i] != null ? String(m.categories[i]) : '';
         const tip = (e: MouseEvent): void => ctx.showTip(e, cat, [{ name: '', value: ctx.fmt(low) + ' – ' + ctx.fmt(high), color }]);
-        const labels = m.labels
-            ? html`<span class="lm-chart-range-val" data-pos="hi" style="${css({ top: yHi + '%' })}">${ctx.fmt(high)}</span>
-                <span class="lm-chart-range-val" data-pos="lo" style="${css({ top: yLo + '%' })}">${ctx.fmt(low)}</span>`
-            : false;
+        const hiTxt = ctx.fmt(high), loTxt = ctx.fmt(low);
         const mark = dumbbell
             ? html`<div class="lm-chart-dumbbell-link" style="${css({ top: yHi + '%', height: Math.max(0, yLo - yHi) + '%' })}"></div>
                 <span class="lm-chart-dumbbell-dot" data-end="lo" style="${css({ top: yLo + '%' })}"></span>
@@ -1678,7 +1803,8 @@ export const rangeChart = (m: Model, ctx: RenderCtx): View => {
             : area ? false : html`<div class="lm-chart-range-bar" style="${css({ top: yHi + '%', bottom: (100 - yLo) + '%', background: color })}"></div>`;
         return html`<div class="lm-chart-range-mark" onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}">
             ${mark}
-            ${labels}
+            ${m.labels && putVal(i, yHi, hiTxt, 'hi') ? html`<span class="lm-chart-range-val" data-pos="hi" style="${css({ top: yHi + '%' })}">${hiTxt}</span>` : false}
+            ${m.labels && putVal(i, yLo, loTxt, 'lo') ? html`<span class="lm-chart-range-val" data-pos="lo" style="${css({ top: yLo + '%' })}">${loTxt}</span>` : false}
         </div>`;
     };
 
@@ -1715,6 +1841,7 @@ export const lollipopChart = (m: Model, ctx: RenderCtx): View => {
     const range = sc.hi - sc.lo || 1;
     const frac = (v: number): number => (Math.max(sc.lo, Math.min(sc.hi, v)) - sc.lo) / range;
     const basePct = frac(0) * 100;
+    const putVal = colLabelPlacer(m, ctx, n, 0.7);
     const colMark = (i: number): View => {
         const cat = m.categories[i] != null ? String(m.categories[i]) : '';
         return html`<div class="lm-chart-loll">${vis.map((s) => {
@@ -1724,6 +1851,7 @@ export const lollipopChart = (m: Model, ctx: RenderCtx): View => {
             const dim = ctx.hover.value && ctx.hover.value !== s.name ? 'true' : false;
             const tipName = cat ? cat + ' · ' + s.name : s.name;
             const tip = (e: MouseEvent): void => ctx.showTip(e, tipName, [{ name: '', value: ctx.fmt(p.value), color: s.color }]);
+            const txt = ctx.fmt(p.value);
             return html`<div class="lm-chart-loll-slot">
                 <div class="lm-chart-loll-stem" data-dim="${dim}"
                     style="${css({ bottom: Math.min(v, basePct) + '%', height: Math.abs(v - basePct) + '%', background: s.color })}"></div>
@@ -1731,7 +1859,7 @@ export const lollipopChart = (m: Model, ctx: RenderCtx): View => {
                     style="${css({ bottom: v + '%', background: s.color })}"
                     onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}"
                     onclick="${() => ctx.fire({ ...p, color: s.color }, m.series.indexOf(s), i)}">${
-                    m.labels && vis.length === 1 ? html`<span class="lm-chart-loll-val">${ctx.fmt(p.value)}</span>` : false
+                    m.labels && vis.length === 1 && putVal(i, 100 - v, txt, 'hi') ? html`<span class="lm-chart-loll-val">${txt}</span>` : false
                 }</span>
             </div>`;
         })}</div>`;
