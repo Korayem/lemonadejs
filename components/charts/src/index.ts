@@ -481,10 +481,10 @@ export const Charts = component('charts', {
     /** live container size and computed font for text-measured layout */
     const metrics = state<ChartMetrics | null>(null);
     let resizeObserver: ResizeObserver | null = null;
-    const syncMetrics = (el: HTMLElement): void => {
+    const readMetrics = (el: HTMLElement): ChartMetrics | null => {
         const w = el.clientWidth;
         const h = el.clientHeight;
-        if (w <= 0 && h <= 0) return;
+        if (w <= 0 && h <= 0) return null;
         const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
         const fs = cs ? parseFloat(cs.fontSize) : NaN;
         const fontSize = Number.isFinite(fs) && fs > 0 ? fs : 16;
@@ -494,14 +494,22 @@ export const Charts = component('charts', {
         const plotW = harea && harea.clientWidth > 0 ? harea.clientWidth
             : plot && plot.clientWidth > 0 ? plot.clientWidth : w;
         const plotH = plot && plot.clientHeight > 0 ? plot.clientHeight : h;
-        const prev = metrics.peek();
-        if (prev
-            && Math.abs(prev.w - w) <= 1 && Math.abs(prev.h - h) <= 1
-            && Math.abs(prev.plotW - plotW) <= 1 && Math.abs(prev.plotH - plotH) <= 1
-            && Math.abs(prev.fontSize - fontSize) <= 0.1 && prev.fontFamily === fontFamily) {
-            return;
-        }
-        metrics.value = { w, h, plotW, plotH, fontSize, fontFamily };
+        return { w, h, plotW, plotH, fontSize, fontFamily };
+    };
+    const metricsChanged = (a: ChartMetrics | null, b: ChartMetrics): boolean => !a
+        || Math.abs(a.w - b.w) > 1 || Math.abs(a.h - b.h) > 1
+        || Math.abs(a.plotW - b.plotW) > 1 || Math.abs(a.plotH - b.plotH) > 1
+        || Math.abs(a.fontSize - b.fontSize) > 0.1 || a.fontFamily !== b.fontFamily;
+    const syncMetrics = (el: HTMLElement): void => {
+        const m1 = readMetrics(el);
+        if (!m1 || !metricsChanged(metrics.peek(), m1)) return;
+        metrics.value = m1;
+        // StateImpl.set flushes synchronously: if the measured render changed
+        // plot dimensions (e.g. rotated category labels shrank .lm-chart-plot
+        // or a wider horizontal category gutter narrowed .lm-chart-harea),
+        // re-read once before paint so ticks and line/bar geometry match.
+        const m2 = readMetrics(el);
+        if (m2 && metricsChanged(m1, m2)) metrics.value = m2;
     };
     onMount((node) => {
         const el = node as HTMLElement;
