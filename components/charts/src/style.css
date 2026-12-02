@@ -756,6 +756,7 @@
     transition: opacity 0.12s ease;
 }
 
+.lm-chart-point-label[data-below='true'] { transform: translate(-50%, 7px); }
 .lm-chart-point-label[data-dim='true'] {
     opacity: 0.18;
 }

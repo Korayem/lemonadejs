@@ -472,3 +472,19 @@ export const thinTickMask = (
 export const annulus = (rOut: number, rIn: number): string =>
     `M 50 ${f(50 - rOut)} A ${f(rOut)} ${f(rOut)} 0 1 1 50 ${f(50 + rOut)} A ${f(rOut)} ${f(rOut)} 0 1 1 50 ${f(50 - rOut)} Z ` +
     `M 50 ${f(50 - rIn)} A ${f(rIn)} ${f(rIn)} 0 1 0 50 ${f(50 + rIn)} A ${f(rIn)} ${f(rIn)} 0 1 0 50 ${f(50 - rIn)} Z`;
+
+/** Axis-aligned 2D bounding box in px (or scene units) for label collision checks. */
+export interface ObsBox { l: number; t: number; r: number; b: number; }
+
+/** True when two boxes overlap after expanding `b` by `pad` on each side. */
+export const boxHits = (a: ObsBox, b: ObsBox, pad = 0): boolean =>
+    a.l < b.r + pad && a.r > b.l - pad && a.t < b.b + pad && a.b > b.t - pad;
+
+/** Test whether `box` stays within `bounds` and clears every box in `placed`
+ *  by `pad`; if so, record it in `placed` and return true. */
+export const tryPlaceBox = (placed: ObsBox[], box: ObsBox, bounds?: ObsBox | null, pad = 1): boolean => {
+    if (bounds && (box.l < bounds.l || box.r > bounds.r || box.t < bounds.t || box.b > bounds.b)) return false;
+    for (const p of placed) if (boxHits(box, p, pad)) return false;
+    placed.push(box);
+    return true;
+};

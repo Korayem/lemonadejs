@@ -6,7 +6,7 @@
  */
 import { css, html, type View } from 'lemonadejs';
 import { PALETTES, axisFontSpec, fillVar, fontPx, isStrokeMarker, markerStroke, outline, showLabels, type Model, type NormKind, type NormPoint, type NormSeries, type RenderCtx } from './model';
-import { DEFAULT_CHART_FONT, fixedScale, lerpColor, measureMaxWidth, measureTextWidth, niceExtent, niceScale, parseX, polyPath, smoothControls, smoothPath, stepPath, textOn, thinTickMask, timeTicks } from './helpers';
+import { DEFAULT_CHART_FONT, boxHits, fixedScale, lerpColor, measureMaxWidth, measureTextWidth, niceExtent, niceScale, parseX, polyPath, smoothControls, smoothPath, stepPath, textOn, thinTickMask, timeTicks, tryPlaceBox, type ObsBox } from './helpers';
 import { fit } from './trend';
 
 const DEFAULT_LEFT_GUTTER = 44;
@@ -239,19 +239,15 @@ const buildCatAxis = (
         style="${xaxisStyle}">${cats}</div>`;
 };
 
-interface ObsBox { l: number; t: number; r: number; b: number; }
 interface ObsBar extends ObsBox { col: number; slot: number; }
 interface ObsSeg { x0: number; y0: number; x1: number; y1: number; pad: number; }
-interface LineObstacles {
+export interface LabelScene {
+    horizontal: boolean;
     segs: ObsSeg[];
     boxes: ObsBox[];
     bars: ObsBar[];
     placedLabels: ObsBox[];
-    colsW: number;
-    plotH: number;
-    topClearance: number;
-    barW: number;
-    barCx: (col: number, slot: number) => number;
+    bounds: ObsBox;
     valFont: string;
     valPx: number;
 }
@@ -276,35 +272,25 @@ const segHitsBox = (s: ObsSeg, b: ObsBox): boolean => {
     return clip(-dx, s.x0 - l) && clip(dx, r - s.x0) && clip(-dy, s.y0 - t) && clip(dy, bt - s.y0);
 };
 
-const boxHits = (a: ObsBox, b: ObsBox, pad = 0): boolean =>
-    a.l < b.r + pad && a.r > b.l - pad && a.t < b.b + pad && a.b > b.t - pad;
-
-const hitsObstacles = (
-    obs: LineObstacles,
+const hitsScene = (
+    scene: LabelScene,
     box: ObsBox,
     col: number,
     slot: number,
     checkSegs = true,
+    ownMarker?: ObsBox | null,
 ): boolean => {
-    for (const bar of obs.bars) {
+    for (const bar of scene.bars) {
         if ((bar.col !== col || bar.slot !== slot) && boxHits(box, bar, 1)) return true;
     }
-    for (const lbl of obs.placedLabels) {
-        if (boxHits(box, lbl, 1)) return true;
-    }
-    // Line markers and line value labels are values — never cover them even with a backed pill.
-    for (const b of obs.boxes) {
-        if (boxHits(box, b)) return true;
-    }
-    if (checkSegs) {
-        for (const s of obs.segs) {
-            if (segHitsBox(s, box)) return true;
-        }
-    }
+    for (const lbl of scene.placedLabels) if (boxHits(box, lbl, 1.5)) return true;
+    for (const b of scene.boxes) if (b !== ownMarker && boxHits(box, b)) return true;
+    if (checkSegs) for (const s of scene.segs) if (segHitsBox(s, box)) return true;
     return false;
 };
 
-interface ComboLabelPlacement {
+interface BarLabelPlacement {
+    hidden: boolean;
     inside: boolean;
     backed: boolean;
     reloc: boolean;
@@ -312,83 +298,85 @@ interface ComboLabelPlacement {
 }
 
 /**
- * Choose a clear, readable placement for an unstacked vertical bar's value
- * label in a combo chart. Only moves inside the bar when the text fits both
- * height AND width; otherwise steps away from the bar (using reserved top
- * clearance for positive bars) without ever covering another bar, another
- * label, or a line marker. Falls back to the upstream unbacked position if no
- * clear slot exists.
+ * Place one bar's value label strictly attached to its own bar:
+ *   1. Default outside edge touching the bar's end (clear of everything).
+ *   2. Inside the bar (near its end or centred) when measured text fits both
+ *      width and height, with contrasting colour via `textOn()`.
+ *   3. Same attached outside edge with opaque backing over a crossing line
+ *      path only (never covering a marker, another bar, or another label).
+ *   4. Otherwise hide — a value label never leaves its mark to search away.
  */
-const placeComboBarLabel = (
-    obs: LineObstacles,
-    col: number,
-    slot: number,
-    barTop: number,
-    barBot: number,
+const placeBarLabel = (
+    scene: LabelScene,
+    bar: ObsBar,
     neg: boolean,
     labelText: string,
     barColor: string,
-): ComboLabelPlacement | null => {
-    const barCx = obs.barCx(col, slot);
-    const lw = measureTextWidth(labelText, obs.valFont, obs.valPx);
-    const lh = Math.ceil(obs.valPx * 1.25);
-    const xL = barCx - lw / 2;
-    const xR = barCx + lw / 2;
-    const boxAt = (y: number): ObsBox => ({ l: xL, t: y, r: xR, b: y + lh });
-    const dir = neg ? 1 : -1;
-    const defT = neg ? barBot + 3 : barTop - 3 - lh;
-    const minY = -obs.topClearance + 2;
-    const inOutside = (y: number): boolean => (neg ? y + lh <= obs.plotH : y >= minY);
-    const outsideStyle = (y: number): Record<string, string | number> => (
-        y === defT ? {} : neg ? { marginTop: Math.ceil(y - barBot) + 'px' } : { marginBottom: Math.ceil(barTop - (y + lh)) + 'px' }
-    );
-    const fallback = (): ComboLabelPlacement | null => (
-        lw > obs.barW + 20 ? { inside: false, backed: false, reloc: true, style: {} } : null
-    );
-    const commit = (box: ObsBox, placement: ComboLabelPlacement | null): ComboLabelPlacement | null => {
-        obs.placedLabels.push(box);
-        return placement;
-    };
+): BarLabelPlacement | null => {
+    const lw = measureTextWidth(labelText, scene.valFont, scene.valPx);
+    const lh = Math.ceil(scene.valPx * 1.25);
+    const bw = bar.r - bar.l;
+    const bh = bar.b - bar.t;
+    const tryPut = (b: ObsBox, checkSegs: boolean): boolean =>
+        !hitsScene(scene, b, bar.col, bar.slot, checkSegs) && tryPlaceBox(scene.placedLabels, b, scene.bounds, 1.5);
 
-    // 0. Default position outside the bar
-    const defBox = boxAt(defT);
-    if (inOutside(defT) && !hitsObstacles(obs, defBox, col, slot, true)) {
-        return commit(defBox, fallback());
+    if (scene.horizontal) {
+        const yT = (bar.t + bar.b - lh) / 2;
+        const defBox: ObsBox = neg ? { l: bar.l - 4 - lw, t: yT, r: bar.l - 4, b: yT + lh } : { l: bar.r + 4, t: yT, r: bar.r + 4 + lw, b: yT + lh };
+        if (tryPut(defBox, true)) return null;
+        if (bh >= lh + 2 && bw >= lw + 10) {
+            const inBox: ObsBox = neg ? { l: bar.l + 5, t: yT, r: bar.l + 5 + lw, b: yT + lh } : { l: bar.r - 5 - lw, t: yT, r: bar.r - 5, b: yT + lh };
+            if (tryPut(inBox, true)) return { hidden: false, inside: true, backed: false, reloc: false, style: { color: textOn(barColor) } };
+        }
+        return { hidden: true, inside: false, backed: false, reloc: false, style: {} };
     }
 
-    // 1. Inside bar only when text fits BOTH bar height and bar width
-    if (barBot - barTop >= lh + 6 && lw + 4 <= obs.barW) {
-        const start = neg ? barBot - 4 - lh : barTop + 4;
-        for (let y = start; neg ? y >= barTop + 2 : y + lh <= barBot - 2; y += -dir * 4) {
-            const cand = boxAt(y);
-            if (!hitsObstacles(obs, cand, col, slot, true)) {
-                return commit(cand, { inside: true, backed: false, reloc: false, style: { top: Math.round(y - barTop) + 'px', color: textOn(barColor) } });
+    const cx = (bar.l + bar.r) / 2;
+    const wraps = labelText.includes(' ') && lw > bw + 20 && wrappedLineCount(labelText, bw + 24, scene.valFont, scene.valPx) <= 2;
+    const ew = wraps ? Math.min(lw, bw + 24) : lw;
+    const eh = wraps ? lh * 2 : lh;
+    const defT = neg ? bar.b + 3 : bar.t - 3 - eh;
+    if (tryPut({ l: cx - ew / 2, t: defT, r: cx + ew / 2, b: defT + eh }, true)) {
+        return !wraps && lw > bw + 20 ? { hidden: false, inside: false, backed: false, reloc: true, style: {} } : null;
+    }
+    if (bh >= lh + 6 && lw + 4 <= bw) {
+        const endY = neg ? bar.b - 4 - lh : bar.t + 4;
+        const midY = bar.t + (bh - lh) / 2;
+        for (const y of Math.abs(midY - endY) >= 2 ? [endY, midY] : [endY]) {
+            if (tryPut({ l: cx - lw / 2, t: y, r: cx + lw / 2, b: y + lh }, true)) {
+                return { hidden: false, inside: true, backed: false, reloc: false, style: { top: Math.round(y - bar.t) + 'px', color: textOn(barColor) } };
             }
         }
     }
-
-    // 2. Step away from the bar: first clear of everything (including the line
-    //    path), then clear of all hard obstacles (bars, labels, line markers)
-    //    with opaque surface backing over the line path only.
-    for (const checkSegs of [true, false]) {
-        const start = checkSegs ? defT + dir * 2 : defT;
-        for (let y = start; inOutside(y); y += dir * 2) {
-            const cand = boxAt(y);
-            if (!hitsObstacles(obs, cand, col, slot, checkSegs)) {
-                return commit(cand, { inside: false, backed: !checkSegs, reloc: checkSegs, style: outsideStyle(y) });
-            }
-        }
+    const bT = neg ? bar.b + 3 : bar.t - 3 - lh;
+    if (scene.segs.length && tryPut({ l: cx - lw / 2, t: bT, r: cx + lw / 2, b: bT + lh }, false)) {
+        return { hidden: false, inside: false, backed: true, reloc: false, style: {} };
     }
-
-    // 3. No clear slot inside bounds: keep upstream unbacked position rather
-    //    than painting an opaque pill over another value.
-    return commit(defBox, fallback());
+    return { hidden: true, inside: false, backed: false, reloc: false, style: {} };
 };
 
-/** A value label pinned above one point, placed in % like the markers
+/** Place a point value label attached directly above or below its point (line,
+ *  area, stackedarea, scatter). Hides when neither attached spot is clear. */
+export const placePointLabel = (
+    scene: LabelScene,
+    px: number,
+    py: number,
+    text: string,
+    ownMarker?: ObsBox | null,
+): 'above' | 'below' | null => {
+    const lw = measureTextWidth(text, scene.valFont, scene.valPx);
+    const lh = Math.ceil(scene.valPx * 1.25);
+    const trySide = (t: number): boolean => {
+        const b: ObsBox = { l: px - lw / 2, t, r: px + lw / 2, b: t + lh };
+        return !hitsScene(scene, b, -1, -1, false, ownMarker) && tryPlaceBox(scene.placedLabels, b, scene.bounds, 1.5);
+    };
+    return trySide(py - 7 - lh) ? 'above' : trySide(py + 7) ? 'below' : null;
+};
+
+/** A value label pinned above (or below) one point, placed in % like the markers
  *  (line/area/stacked area/scatter; independent of the markers). */
-export const pointLabel = (x: number, y: number, text: string, dim: string | false): View =>
-    html`<span class="lm-chart-point-label" data-dim="${dim}"
+export const pointLabel = (x: number, y: number, text: string, dim: string | false, below = false): View =>
+    html`<span class="lm-chart-point-label" data-dim="${dim}" data-below="${below ? 'true' : false}"
         style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
 
 /** The line of a series: `bordercolor` when set (as on bars, the outline
@@ -734,13 +722,15 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
     const catAxisView = !horizontal && m.xlabels && !continuousX
         ? buildCatAxis(m, ctx, catLabels, gutters, rightGap) : false;
 
-    const lineObs: LineObstacles | null = ((): LineObstacles | null => {
-        if (horizontal || stacked || !lineSeries.length || !barSeries.length || !box || box.plotW <= 0 || plotH <= 0 || !n) {
+    const markerBoxMap = new Map<string, ObsBox>();
+    const barRectMap = new Map<string, ObsBar>();
+    const labelScene: LabelScene | null = ((): LabelScene | null => {
+        if (horizontal || !lineSeries.length || !box || box.plotW <= 0 || plotH <= 0 || !n) {
             return null;
         }
         const colsW = Math.max(40, box.plotW - gutters.left - gutters.right);
         const slotW = colsW / n;
-        const slotCount = barSeries.length;
+        const slotCount = Math.max(1, barSeries.length);
         const barslotW = Math.max(2, (0.6 * slotW - 3 * (slotCount - 1)) / slotCount);
         const barW = barslotW * 0.8;
         const barCx = (col: number, slot: number): number =>
@@ -749,26 +739,26 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         const segs: ObsSeg[] = [];
         const boxes: ObsBox[] = [];
         const barRects: ObsBar[] = [];
-        for (let j = 0; j < n; j++) {
-            for (let bi = 0; bi < barSeries.length; bi++) {
-                const bs = barSeries[bi];
-                const pt = bs.points[j];
-                if (!pt || pt.gap) continue;
-                const sc = scaleOf(bs);
-                const cv = Math.max(sc.lo, Math.min(sc.hi, pt.value));
-                const a = sc.frac(Math.min(cv, sc.baseV)) * 100;
-                const b = sc.frac(Math.max(cv, sc.baseV)) * 100;
-                const bottom = Math.min(a, b);
-                const len = Math.abs(b - a);
-                const cx = barCx(j, bi);
-                barRects.push({
-                    col: j,
-                    slot: bi,
-                    l: cx - barW / 2,
-                    r: cx + barW / 2,
-                    t: (1 - (bottom + len) / 100) * plotH,
-                    b: (1 - bottom / 100) * plotH,
-                });
+        if (!stacked) {
+            for (let j = 0; j < n; j++) {
+                for (let bi = 0; bi < barSeries.length; bi++) {
+                    const bs = barSeries[bi];
+                    const pt = bs.points[j];
+                    if (!pt || pt.gap) continue;
+                    const sc = scaleOf(bs);
+                    const cv = Math.max(sc.lo, Math.min(sc.hi, pt.value));
+                    const a = sc.frac(Math.min(cv, sc.baseV)) * 100;
+                    const b = sc.frac(Math.max(cv, sc.baseV)) * 100;
+                    const bottom = Math.min(a, b);
+                    const len = Math.abs(b - a);
+                    const cx = barCx(j, bi);
+                    const rect: ObsBar = {
+                        col: j, slot: bi, l: cx - barW / 2, r: cx + barW / 2,
+                        t: (1 - (bottom + len) / 100) * plotH, b: (1 - bottom / 100) * plotH,
+                    };
+                    barRects.push(rect);
+                    barRectMap.set(`${j}:${sIndex(bs)}`, rect);
+                }
             }
         }
         const pushRun = (run: Array<[number, number]>, ls: NormSeries, pad: number): void => {
@@ -808,34 +798,35 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                 }
             }
         };
-        for (const ls of lineSeries) {
-            const sc = scaleOf(ls);
-            const pad = (ls.width || 2) / 2 + 3;
-            const showMk = ls.markers != null ? ls.markers : m.markers;
-            const mkR = (ls.markersize != null ? ls.markersize : 4.5) + 3;
-            const showLbl = showLabels(ls, m);
-            const lh = Math.ceil(valSpec.px * 1.25);
-            let run: Array<[number, number]> = [];
-            for (let j = 0; j < n; j++) {
-                const p = ls.points[j];
-                if (!p || p.gap) {
-                    if (run.length && !ls.connectgaps) { pushRun(run, ls, pad); run = []; }
-                    continue;
+        if (!stackedArea) {
+            for (const ls of lineSeries) {
+                const sc = scaleOf(ls);
+                const pad = (ls.width || 2) / 2 + 3;
+                const showMk = ls.markers != null ? ls.markers : m.markers;
+                const mkR = (ls.markersize != null ? ls.markersize : 4.5) + 1.5;
+                let run: Array<[number, number]> = [];
+                for (let j = 0; j < n; j++) {
+                    const p = ls.points[j];
+                    if (!p || p.gap) {
+                        if (run.length && !ls.connectgaps) { pushRun(run, ls, pad); run = []; }
+                        continue;
+                    }
+                    const px = (colCenter(j) / 100) * colsW;
+                    const py = (1 - sc.frac(p.value)) * plotH;
+                    run.push([px, py]);
+                    if (showMk) {
+                        const mb: ObsBox = { l: px - mkR, t: py - mkR, r: px + mkR, b: py + mkR };
+                        boxes.push(mb);
+                        markerBoxMap.set(`${sIndex(ls)}:${j}`, mb);
+                    }
                 }
-                const px = (colCenter(j) / 100) * colsW;
-                const py = (1 - sc.frac(p.value)) * plotH;
-                run.push([px, py]);
-                if (showMk) boxes.push({ l: px - mkR, t: py - mkR, r: px + mkR, b: py + mkR });
-                if (showLbl) {
-                    const lw = measureTextWidth(fmt(p.value), valSpec.font, valSpec.px);
-                    boxes.push({ l: px - lw / 2 - 2, t: py - 7 - lh - 2, r: px + lw / 2 + 2, b: py - 7 + 2 });
-                }
+                if (run.length) pushRun(run, ls, pad);
             }
-            if (run.length) pushRun(run, ls, pad);
         }
         const hasTopHeader = !!(m.title || m.subtitle) && m.titleposition !== 'bottom';
         const topClearance = hasTopHeader ? 22 : 16;
-        return { segs, boxes, bars: barRects, placedLabels: [], colsW, plotH, topClearance, barW, barCx, valFont: valSpec.font, valPx: valSpec.px };
+        const bounds: ObsBox = { l: -(gutters.left - 2), r: colsW + gutters.right - 2, t: -topClearance + 2, b: plotH };
+        return { horizontal: false, segs, boxes, bars: barRects, placedLabels: [], bounds, valFont: valSpec.font, valPx: valSpec.px };
     })();
 
     const column = (i: number): View => {
@@ -875,21 +866,12 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                 const share = percent ? Math.round(len) : null;
                 const tipName = cat ? cat + ' · ' + s.name : s.name;
                 const tipValue = share != null ? fmt(v) + ' (' + share + '%)' : fmt(v);
-                const showLabel = showLabels(s, m) && v !== 0 && (!stacked || len >= 9);
+                let showLabel = showLabels(s, m) && v !== 0 && (!stacked || len >= 9);
                 const labelText = share != null ? share + '%' : fmt(v);
                 const neg = (v < sc.baseV) !== sc.rev;
-                const placed = showLabel && lineObs
-                    ? placeComboBarLabel(
-                        lineObs,
-                        i,
-                        slotIdx,
-                        (1 - (bottom + len) / 100) * lineObs.plotH,
-                        (1 - bottom / 100) * lineObs.plotH,
-                        neg,
-                        labelText,
-                        s.color,
-                    )
-                    : null;
+                const rect = showLabel && labelScene ? barRectMap.get(`${i}:${sIndex(s)}`) : undefined;
+                const placed = rect && labelScene ? placeBarLabel(labelScene, rect, neg, labelText, s.color) : null;
+                if (placed && placed.hidden) showLabel = false;
                 // bottom/height map to the value axis; horizontal swaps them to left/width
                 const barStyle = horizontal
                     ? css({ left: bottom + '%', width: len + '%', background: s.color, boxShadow: outline(s.bordercolor, s.borderwidth) })
@@ -1033,12 +1015,16 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                 // without markers (streams stay unlabelled: soft ribbons);
                 // 100%-stacked shows the share like the stacked bars
                 if (showLabels(s, m) && !stream) {
+                    const saW = box && box.plotW > 0 ? Math.max(40, box.plotW - gutters.left - gutters.right) : 0;
                     for (let i = 0; i < n; i++) {
                         const p = s.points[i];
                         if (!p || p.gap) continue;
                         const [x, y] = topPts[i];
                         const text = percent ? Math.round((p.value / (colTotal(i) || 1)) * 100) + '%' : fmt(p.value);
-                        markers.push(pointLabel(x, y, text, dim));
+                        if (labelScene && saW > 0) {
+                            const pos = placePointLabel(labelScene, (x / 100) * saW, (y / 100) * plotH, text);
+                            if (pos) markers.push(pointLabel(x, y, text, dim, pos === 'below'));
+                        } else markers.push(pointLabel(x, y, text, dim));
                     }
                 }
             }
@@ -1108,14 +1094,17 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                         onclick="${() => ctx.fire({ ...p, color: s.color }, sIndex(s), i)}"></span>`);
                 }
             }
-            // value labels: one above every point of every series, markers
-            // or not (Excel's "show value"); the tooltip still covers hover
             if (showLabels(s, m)) {
+                const lW = box && box.plotW > 0 ? Math.max(40, box.plotW - gutters.left - gutters.right) : 0;
                 for (let i = 0; i < n; i++) {
                     const p = s.points[i];
                     if (!p || p.gap) continue;
                     const [x, y] = xy(i, p.value);
-                    markers.push(pointLabel(x, y, fmt(p.value), dim));
+                    const text = fmt(p.value);
+                    if (labelScene && lW > 0) {
+                        const pos = placePointLabel(labelScene, (x / 100) * lW, (y / 100) * plotH, text, markerBoxMap.get(`${sIndex(s)}:${i}`));
+                        if (pos) markers.push(pointLabel(x, y, text, dim, pos === 'below'));
+                    } else markers.push(pointLabel(x, y, text, dim));
                 }
             }
         }
