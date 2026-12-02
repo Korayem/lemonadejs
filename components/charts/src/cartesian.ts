@@ -79,45 +79,47 @@ export const measureYAxes = (
 interface CatLayout {
     mode: 'flat' | 'wrap' | 'rotate';
     angle: number;
-    step: number;
+    mask: boolean[];
+    thinned: boolean;
     minHeight: number;
     leftOverhang: number;
     rightOverhang: number;
 }
 
-/** Check whether `text` wraps cleanly on whitespace into at most `maxLines`
- *  lines that each fit within `maxLineW` px. Never splits a word mid-token. */
-const canWrapOnSpaces = (
+/** Count lines `text` takes wrapped on whitespace within `maxLineW` px.
+ *  Returns `Infinity` when a single word exceeds `maxLineW` (unless `breakWords`). */
+const wrappedLineCount = (
     text: string,
     maxLineW: number,
-    maxLines: number,
     font: string,
     px: number,
-): boolean => {
+    breakWords = false,
+): number => {
     const words = text.trim().split(/\s+/).filter(Boolean);
-    if (words.length <= 1) return false;
+    if (!words.length) return 1;
+    if (maxLineW <= 0) return Infinity;
     let lines = 1;
     let cur = '';
     for (const w of words) {
-        if (measureTextWidth(w, font, px) > maxLineW) return false;
-        const next = cur ? cur + ' ' + w : w;
-        if (measureTextWidth(next, font, px) <= maxLineW) {
-            cur = next;
-        } else {
-            lines++;
-            if (lines > maxLines) return false;
-            cur = w;
+        const ww = measureTextWidth(w, font, px);
+        if (ww > maxLineW) {
+            if (!breakWords) return Infinity;
+            if (cur) { lines++; cur = ''; }
+            lines += Math.max(1, Math.ceil(ww / maxLineW)) - 1;
+            continue;
         }
+        const next = cur ? cur + ' ' + w : w;
+        if (measureTextWidth(next, font, px) <= maxLineW) cur = next;
+        else { lines++; cur = w; }
     }
-    return true;
+    return lines;
 };
 
 /**
  * Measure category labels against the plot's inner width (`colsW`) and choose
- * the least-intrusive layout that keeps every shown label readable and
- * distinct: flat single-line → 2-line word-wrap → angled (-35° / -45°) →
- * angled + stepped. Falls back to the deterministic count-based rule when
- * `colsW <= 0` (unmeasured jsdom).
+ * the least-intrusive layout: flat → 2-line word-wrap → angled (-35° / -45°) →
+ * angled + thinned (always keeping first and last). Falls back to the
+ * count-based rule when `colsW <= 0` (unmeasured jsdom).
  */
 const layoutCategoryAxis = (
     labels: string[],
@@ -127,22 +129,23 @@ const layoutCategoryAxis = (
     explicitAngle: number | null,
 ): CatLayout => {
     const n = labels.length;
-    if (!n) return { mode: 'flat', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+    const all = labels.map(() => true);
+    if (!n) return { mode: 'flat', angle: 0, mask: all, thinned: false, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
     const widths = labels.map((s) => measureTextWidth(s, font, px));
     const maxW = Math.max(0, ...widths);
     const lineH = Math.ceil(px * 1.25);
 
     if (colsW <= 0) {
         const step = Math.ceil(n / 18) || 1;
+        const mask = step <= 1 ? all : thinTickMask(labels.map(() => step), n, 0, -1, 'slot');
         const angle = explicitAngle != null ? Math.abs(explicitAngle) : (n > 8 ? 35 : 0);
-        const xK = px / 12.8;
-        const estW = Math.min(maxW + 6, 130 * xK);
+        const estW = Math.min(maxW + 6, 130 * (px / 12.8));
         const minHeight = angle !== 0 ? Math.ceil(estW * Math.sin((angle * Math.PI) / 180)) + 12 : 0;
-        return { mode: angle !== 0 ? 'rotate' : 'flat', angle, step, minHeight, leftOverhang: 0, rightOverhang: 0 };
+        return { mode: angle !== 0 ? 'rotate' : 'flat', angle, mask, thinned: step > 1, minHeight, leftOverhang: 0, rightOverhang: 0 };
     }
 
     const slotW = colsW / n;
-    const rotated = (rawAngle: number, step: number): CatLayout => {
+    const rotated = (rawAngle: number, mask: boolean[]): CatLayout => {
         const angle = Math.abs(rawAngle);
         const rad = (angle * Math.PI) / 180;
         const sinA = Math.sin(rad);
@@ -150,43 +153,37 @@ const layoutCategoryAxis = (
         let shownMaxW = 0;
         let leftOverhang = 0;
         let rightOverhang = 0;
-        for (let i = 0; i < n; i += step) {
+        for (let i = 0; i < n; i++) {
+            if (!mask[i]) continue;
             const w = widths[i];
             if (w > shownMaxW) shownMaxW = w;
             const anchorX = (i + 0.5) * slotW;
             leftOverhang = Math.max(leftOverhang, Math.ceil(w * cosA - anchorX) + 4);
             rightOverhang = Math.max(rightOverhang, Math.ceil(anchorX + lineH * sinA - colsW) + 4);
         }
-        const minHeight = Math.ceil(shownMaxW * sinA + lineH * cosA) + 8;
-        return { mode: 'rotate', angle, step, minHeight, leftOverhang, rightOverhang };
+        return { mode: 'rotate', angle, mask, thinned: mask.some((v) => !v), minHeight: Math.ceil(shownMaxW * sinA + lineH * cosA) + 8, leftOverhang, rightOverhang };
     };
 
     const fitWidth = slotW - 4;
     if (explicitAngle != null && explicitAngle !== 0) {
         const sinA = Math.sin((Math.abs(explicitAngle) * Math.PI) / 180);
-        const step = Math.max(1, Math.ceil((lineH + 4) / Math.max(1, slotW * sinA)));
-        return rotated(explicitAngle, step);
+        return rotated(explicitAngle, thinTickMask(labels.map(() => lineH), colsW * sinA, 4, -1, 'slot'));
     }
-
-    // Tier 1: flat single-line
-    if (maxW <= fitWidth) {
-        return { mode: 'flat', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+    if (maxW <= fitWidth) return { mode: 'flat', angle: 0, mask: all, thinned: false, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+    if (fitWidth > 0 && labels.every((s, i) => widths[i] <= fitWidth || wrappedLineCount(s, fitWidth, font, px) <= 2)) {
+        return { mode: 'wrap', angle: 0, mask: all, thinned: false, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
     }
-    // Tier 2: 2-line clean word-wrap on whitespace
-    if (fitWidth > 0 && labels.every((s, i) => widths[i] <= fitWidth || canWrapOnSpaces(s, fitWidth, 2, font, px))) {
-        return { mode: 'wrap', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
-    }
-    // Explicit labelrotation: 0 forbids rotation → step flat labels instead
     if (explicitAngle === 0) {
-        const step = Math.max(1, Math.ceil((maxW + 6) / Math.max(1, slotW)));
-        return { mode: 'flat', angle: 0, step, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+        const mask = thinTickMask(widths, colsW, 6, -1, 'slot');
+        return {
+            mode: 'flat', angle: 0, mask, thinned: mask.some((v) => !v), minHeight: 0,
+            leftOverhang: Math.max(0, Math.ceil(widths[0] / 2 - 0.5 * slotW) + 2),
+            rightOverhang: Math.max(0, Math.ceil(widths[n - 1] / 2 - 0.5 * slotW) + 2),
+        };
     }
-    // Tier 3: angled labels (-35deg, else -45deg)
-    if (slotW * Math.sin((35 * Math.PI) / 180) >= lineH + 4) return rotated(35, 1);
-    if (slotW * Math.sin((45 * Math.PI) / 180) >= lineH + 4) return rotated(45, 1);
-    // Tier 4: angled + stepped when even 45deg labels would touch
-    const step = Math.max(2, Math.ceil((lineH + 4) / Math.max(1, slotW * Math.sin((45 * Math.PI) / 180))));
-    return rotated(45, step);
+    if (slotW * Math.sin((35 * Math.PI) / 180) >= lineH + 4) return rotated(35, all);
+    if (slotW * Math.sin((45 * Math.PI) / 180) >= lineH + 4) return rotated(45, all);
+    return rotated(45, thinTickMask(labels.map(() => lineH), colsW * Math.sin((45 * Math.PI) / 180), 4, -1, 'slot'));
 };
 
 /** Render a measured category x-axis view and apply any rotated-label overhang
@@ -230,7 +227,7 @@ const buildCatAxis = (
         applyOverhang(lay);
     }
     const cats = labels.map((lbl, i) =>
-        html`<div class="lm-chart-cat"><span class="lm-chart-cat-label">${i % lay.step === 0 ? lbl : ''}</span></div>`);
+        html`<div class="lm-chart-cat"><span class="lm-chart-cat-label">${lay.mask[i] ? lbl : ''}</span></div>`);
     const rotate = lay.mode === 'rotate';
     const xaxisStyle = rotate
         ? css({ '--lm-cat-angle': -lay.angle + 'deg', minHeight: lay.minHeight })
@@ -238,7 +235,7 @@ const buildCatAxis = (
     return html`<div class="lm-chart-xaxis"
         data-rotate="${rotate ? 'true' : false}"
         data-wrap="${lay.mode === 'wrap' ? 'true' : false}"
-        data-step="${lay.mode === 'flat' && lay.step > 1 ? 'true' : false}"
+        data-step="${lay.mode === 'flat' && lay.thinned ? 'true' : false}"
         style="${xaxisStyle}">${cats}</div>`;
 };
 

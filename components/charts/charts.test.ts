@@ -3108,4 +3108,49 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('thinned category labels always keep the first and last category (#13)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 8.5 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 366 : 390;
+            },
+        });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 240 });
+        try {
+            const weeks = Array.from({ length: 12 }, (_, i) => 'W' + String(i + 1).padStart(2, '0'));
+            h = t(Chart, { type: 'bar', categories: weeks, series: [{ name: 'Tasks', data: weeks.map((_, i) => 20 + i * 5) }] });
+            const shownWeeks = h.queryAll('.lm-chart-cat-label').map((e) => e.textContent).filter(Boolean);
+            expect(shownWeeks.length).toBeGreaterThanOrEqual(2);
+            expect(shownWeeks.length).toBeLessThan(12);
+            expect(shownWeeks[0]).toBe('W01');
+            expect(shownWeeks[shownWeeks.length - 1]).toBe('W12');
+            h.unmount();
+
+            const mos = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const months = Array.from({ length: 25 }, (_, i) => `${mos[i % 12]} ${24 + Math.floor(i / 12)}`);
+            h = t(Chart, { type: 'line', categories: months, series: [{ name: 'Index', data: months.map((_, i) => 100 + i) }] });
+            const shownMonths = h.queryAll('.lm-chart-cat-label').map((e) => e.textContent).filter(Boolean);
+            expect(shownMonths[0]).toBe('Jan 24');
+            expect(shownMonths[shownMonths.length - 1]).toBe('Jan 26');
+            h.unmount();
+
+            h = t(Chart, { type: 'bar', labelrotation: 0, categories: weeks, series: [{ name: 'Tasks', data: weeks.map((_, i) => 20 + i * 5) }] });
+            const shownFlat = h.queryAll('.lm-chart-cat-label').map((e) => e.textContent).filter(Boolean);
+            expect(shownFlat[0]).toBe('W01');
+            expect(shownFlat[shownFlat.length - 1]).toBe('W12');
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });

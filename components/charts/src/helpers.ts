@@ -410,22 +410,37 @@ export const measureMaxWidth = (labels: string[], font: string, fallbackPx: numb
 };
 
 /**
- * Pick which evenly-spaced tick labels fit inside `availPx` with at least
- * `minGap` px between adjacent labels. Always preserves both axis-end labels
- * and `zeroIdx` (when the axis crosses zero), keeping all gridlines aligned.
+ * Pick which evenly-spaced labels fit inside `availPx` with at least `minGap`
+ * px between adjacent labels, always keeping both ends (0 and m - 1).
+ * - `'edge'` (default): value-axis ticks at interval edges, preserving `zeroIdx`.
+ * - `'slot'`: category labels centred in `m` equal slots (handles prime m - 1).
+ * - `'slot-flush'`: same as `'slot'`, with the first/last labels flush to the
+ *   start/end edges so tall wrapped labels never spill past the plot bounds.
  * Returns all `true` when `availPx <= 0` (unmeasured jsdom).
  */
-export const thinTickMask = (sizes: number[], availPx: number, minGap: number, zeroIdx = -1): boolean[] => {
+export const thinTickMask = (
+    sizes: number[],
+    availPx: number,
+    minGap: number,
+    zeroIdx = -1,
+    mode: 'edge' | 'slot' | 'slot-flush' = 'edge',
+): boolean[] => {
     const m = sizes.length;
     if (m <= 2 || availPx <= 0) return sizes.map(() => true);
     const last = m - 1;
-    const stepPx = availPx / last;
-    const hasZero = zeroIdx > 0 && zeroIdx < last;
-    const fitsPair = (i: number, j: number): boolean =>
-        (j - i) * stepPx >= (sizes[i] + sizes[j]) / 2 + minGap;
+    const isSlot = mode !== 'edge';
+    const stepPx = availPx / (isSlot ? m : last);
+    const flush = mode === 'slot-flush';
+    const hasZero = !isSlot && zeroIdx > 0 && zeroIdx < last;
+    const startOf = (i: number): number => (
+        flush && i === 0 ? 0 : flush && i === last ? availPx - sizes[last] : (i + (isSlot ? 0.5 : 0)) * stepPx - sizes[i] / 2
+    );
+    const endOf = (i: number): number => (
+        flush && i === 0 ? sizes[0] : flush && i === last ? availPx : (i + (isSlot ? 0.5 : 0)) * stepPx + sizes[i] / 2
+    );
     const fits = (idxs: number[]): boolean => {
         for (let k = 0; k < idxs.length - 1; k++) {
-            if (!fitsPair(idxs[k], idxs[k + 1])) return false;
+            if (endOf(idxs[k]) + minGap > startOf(idxs[k + 1])) return false;
         }
         return true;
     };
@@ -434,12 +449,20 @@ export const thinTickMask = (sizes: number[], availPx: number, minGap: number, z
         for (const i of idxs) mask[i] = true;
         return mask;
     };
+    let prevCount = -1;
     for (let d = 1; d <= last; d++) {
-        if (last % d !== 0) continue;
-        if (hasZero && zeroIdx % d !== 0) continue;
-        const idxs: number[] = [];
-        for (let i = 0; i <= last; i += d) idxs.push(i);
-        if (fits(idxs)) return toMask(idxs);
+        if (!isSlot) {
+            if (last % d !== 0 || (hasZero && zeroIdx % d !== 0)) continue;
+            const idxs: number[] = [];
+            for (let i = 0; i <= last; i += d) idxs.push(i);
+            if (fits(idxs)) return toMask(idxs);
+        } else {
+            const count = Math.floor(last / d) + 1;
+            if (count === prevCount) continue;
+            prevCount = count;
+            const idxs = Array.from({ length: count }, (_, k) => Math.round((k * last) / (count - 1)));
+            if (fits(idxs)) return toMask(idxs);
+        }
     }
     if (hasZero && fits([0, zeroIdx, last])) return toMask([0, zeroIdx, last]);
     return toMask([0, last]);
