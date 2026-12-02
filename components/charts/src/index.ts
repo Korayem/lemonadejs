@@ -491,9 +491,14 @@ export const Charts = component('charts', {
         const fontFamily = (cs && cs.fontFamily) || DEFAULT_CHART_FONT;
         const plot = el.querySelector('.lm-chart-plot') as HTMLElement | null;
         const harea = el.querySelector('.lm-chart-harea') as HTMLElement | null;
+        const alt = !plot && !harea
+            ? el.querySelector('.lm-chart-pie-area, .lm-chart-funnel, .lm-chart-treemap, .lm-chart-icicle, .lm-chart-heat, .lm-chart-flow') as HTMLElement | null
+            : null;
         const plotW = harea && harea.clientWidth > 0 ? harea.clientWidth
-            : plot && plot.clientWidth > 0 ? plot.clientWidth : w;
-        const plotH = plot && plot.clientHeight > 0 ? plot.clientHeight : h;
+            : plot && plot.clientWidth > 0 ? plot.clientWidth
+                : alt && alt.clientWidth > 0 ? alt.clientWidth : w;
+        const plotH = plot && plot.clientHeight > 0 ? plot.clientHeight
+            : alt && alt.clientHeight > 0 ? alt.clientHeight : h;
         return { w, h, plotW, plotH, fontSize, fontFamily };
     };
     const metricsChanged = (a: ChartMetrics | null, b: ChartMetrics): boolean => !a

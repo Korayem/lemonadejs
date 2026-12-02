@@ -3298,4 +3298,45 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('pie and donut outside labels of small neighbouring slices spread apart without overlapping (#16)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+            configurable: true,
+            get() { return (this as HTMLElement).classList?.contains('lm-chart-pie-area') ? 180 : 390; },
+        });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() { return (this as HTMLElement).classList?.contains('lm-chart-pie-area') ? 180 : 260; },
+        });
+        try {
+            h = t(Chart, {
+                type: 'pie', innerradius: 0.6, height: 260, labels: true,
+                series: [{ data: [{ name: 'Delivered', value: 530 }, { name: 'Delayed', value: 31 }, { name: 'Returned', value: 12 }, { name: 'Lost', value: 4 }] }],
+            });
+            const olbls = h.queryAll('.lm-chart-pie-olabel');
+            const left = olbls
+                .filter((el) => el.getAttribute('data-side') === 'l')
+                .map((el) => parseFloat(styleN(el).match(/top:(-?[\d.]+)%/)![1]))
+                .sort((a, b) => a - b);
+            expect(left.length).toBeGreaterThanOrEqual(2);
+            for (let i = 1; i < left.length; i++) expect(left[i] - left[i - 1]).toBeGreaterThanOrEqual(7.5);
+            for (const el of olbls) {
+                const top = parseFloat(styleN(el).match(/top:(-?[\d.]+)%/)![1]);
+                expect(top).toBeGreaterThanOrEqual(4);
+                expect(top).toBeLessThanOrEqual(96);
+            }
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });
