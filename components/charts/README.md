@@ -76,7 +76,11 @@ series take `width`, `dashed` (`true`, `'dashed'`, `'dotted'` or
 `'polynomial'` (`order`) or `'movingAverage'` (`period`), as a type or
 `{ type, order?, period?, color?, dashed?, width? }`. Any series takes
 `labels` (its value labels, overriding the chart `labels`; unset =
-follow the chart).
+follow the chart). Value labels stay attached to their own mark—at its
+outside edge (or inside when it fits, or on its leader line spread along
+the side for pies)—with surface backing only where a line path crosses
+the edge, and hide rather than cover another label, bar, or marker when
+no attached spot is clear.
 
 A waterfall styles its bars by kind: `positive` (the increases),
 `negative` and `total` on the series, each `{ color, border: { color,
