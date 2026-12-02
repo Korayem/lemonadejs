@@ -500,7 +500,7 @@ export const vbPlacer = (
     bounds: ObsBox | null = wPx > 0 && hPx > 0 ? { l: 0, t: 0, r: wPx, b: hPx } : null,
 ): ((text: string, xVb: number, yVb: number, align?: 'c' | 'l' | 'r', pad?: number) => boolean) => {
     const placed: ObsBox[] = [];
-    const th = Math.ceil(fontPx * 1.25);
+    const th = Math.ceil(fontPx * 1.05);
     return (text, xVb, yVb, align = 'c', pad = 1) => {
         if (wPx <= 0 || hPx <= 0) return true;
         const tw = measureTextWidth(text, font, fontPx);

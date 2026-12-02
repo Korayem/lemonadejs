@@ -678,10 +678,8 @@ export const wordcloudChart = (m: Model, ctx: RenderCtx): View => {
     for (const p of pts) { lo = Math.min(lo, p.value); hi = Math.max(hi, p.value); }
     // font size ∝ √value (perceived area tracks the value) in scene units
     const fs = pts.map((p) => 5 + (hi > lo ? Math.sqrt((p.value - lo) / (hi - lo)) : 0.5) * 9);
-    // measured word boxes — SVG text never reflows, so measure at scene units
-    const wcBox = ctx.metrics.value;
-    const wcFont = wcBox ? wcBox.fontFamily : DEFAULT_CHART_FONT;
-    const bw = pts.map((p, i) => Math.max(2, measureTextWidth(p.name, `700 ${fs[i]}px ${wcFont}`, fs[i])));
+    // estimated word boxes — SVG text never reflows, so width ≈ chars × size × 0.6
+    const bw = pts.map((p, i) => Math.max(2, p.name.length) * fs[i] * 0.6);
     const bh = fs.map((s) => s * 1.15);
 
     // greedy spiral, largest first: walk an Archimedean spiral stretched 2:1

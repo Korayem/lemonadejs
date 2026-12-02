@@ -194,7 +194,7 @@ export const radialbarChart = (m: Model, ctx: RenderCtx): View => {
             ? (n ? 'Chart, ' + n + ' points. Use arrow keys to explore.' : '')
             : (m.categories[kbi] != null ? m.categories[kbi] : '#' + kbi) + ': ' + kbVals(kbi) +
                 '. Point ' + (kbi + 1) + ' of ' + n + '.';
-        const putRadCat = piePlacer(m, ctx, 0.72);
+        const putRadCat = piePlacer(m, ctx, 0.58, true);
         const putRadTick = piePlacer(m, ctx, 0.65);
         for (let i = 0; i < n; i++) {
             const r = R0 - per * i - th / 2;
@@ -218,7 +218,7 @@ export const radialbarChart = (m: Model, ctx: RenderCtx): View => {
                     onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}"
                     onclick="${() => ctx.fire(p, m.series.indexOf(s), i)}" />`);
             }
-            if (cat && putRadCat(cat, LABEL_X, 50 - r, 'r')) {
+            if (cat && putRadCat(cat, LABEL_X, 50 - r, 'r', 0)) {
                 leads.push(html`<line class="lm-chart-radial-lead"
                     x1="${f(LABEL_X + 0.5)}" y1="${f(50 - r)}" x2="50" y2="${f(50 - r)}" />`);
                 catLabels.push(html`<span class="lm-chart-radial-cat"
