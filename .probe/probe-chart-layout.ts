@@ -430,6 +430,10 @@ const CASES: CaseDef[] = [
                 { name: 'Current', data: [3050, 2580, 510, 460, 430, 420, 340, 230, 105, 92, 50, 16, 12] },
                 { name: 'Prior', data: [2210, 1880, 375, 305, 315, 290, 250, 205, 78, 83, 34, 13, 10] },
             ]}" />`,
+        extra: (root) => {
+            const shown = [...root.querySelectorAll('.lm-chart-ycat')].map((el) => el.textContent?.trim() || '').filter(Boolean);
+            return { ok: shown.length === 13, detail: { shownYcats: shown.length } };
+        },
     },
     {
         id: 'issue-15-v',
@@ -711,33 +715,45 @@ const run = async (): Promise<void> => {
                 }
             }
 
-            // Mechanical check: no text box crosses any bar it does not belong to
+            // Mechanical check: no text box covers another bar's value end (the edge
+            // showing that bar's value); lying over another bar's body is allowed.
             const barCrossings: string[] = [];
             const barEls = [...chart.querySelectorAll('.lm-chart-bar')] as HTMLElement[];
-            const barRects = barEls.map((el) => ({ el, poly: rectPoly(el.getBoundingClientRect()), r: el.getBoundingClientRect() }))
-                .filter((b) => b.r.width > 0.5 && b.r.height > 0.5);
+            const barRects = barEls.map((el) => ({
+                el,
+                r: el.getBoundingClientRect(),
+                horiz: el.getAttribute('data-orient') === 'h',
+                neg: el.getAttribute('data-neg') === 'true',
+                bg: parseRgba(getComputedStyle(el).backgroundColor),
+            })).filter((b) => b.r.width > 0.5 && b.r.height > 0.5);
             for (const b of boxes) {
                 const ownBar = b.el.closest('.lm-chart-bar');
                 for (const bar of barRects) {
                     if (bar.el === ownBar) continue;
                     const ox = Math.min(b.rect.right, bar.r.right) - Math.max(b.rect.left, bar.r.left);
                     const oy = Math.min(b.rect.bottom, bar.r.bottom) - Math.max(b.rect.top, bar.r.top);
-                    if (ox > 1.5 && oy > 1.5 && polysOverlap(b.poly, bar.poly, 1.5)) {
+                    const hitsEnd = bar.horiz
+                        ? oy > 1.5 && b.rect.left < (bar.neg ? bar.r.left : bar.r.right) + 1 && b.rect.right > (bar.neg ? bar.r.left : bar.r.right) - 1
+                        : ox > 1.5 && b.rect.top < (bar.neg ? bar.r.bottom : bar.r.top) + 1 && b.rect.bottom > (bar.neg ? bar.r.bottom : bar.r.top) - 1;
+                    if (hitsEnd) {
                         barCrossings.push(b.text);
                         break;
                     }
                 }
             }
 
-            // Mechanical check: every bar value label has readable WCAG contrast (>= 4.5)
-            // against what it actually sits on (failing if inside text spills past its bar)
+            // Mechanical check: every bar/point value label has readable contrast (>= 3.0)
+            // against what it actually sits on (failing if inside text spills past its bar,
+            // or if an unbacked outside label sits over a dark bar body)
             const lowContrast: Array<{ text: string; ratio: number }> = [];
             const chartBgRgba = parseRgba(getComputedStyle(chart).backgroundColor);
             const surfaceBg: [number, number, number] = chartBgRgba && chartBgRgba[3] > 0.5
                 ? [chartBgRgba[0], chartBgRgba[1], chartBgRgba[2]] : [255, 255, 255];
-            const barVals = [...chart.querySelectorAll('.lm-chart-bar .lm-chart-value')] as HTMLElement[];
-            for (const valEl of barVals) {
-                const vr = valEl.getBoundingClientRect();
+            const valEls = [...chart.querySelectorAll('.lm-chart-bar .lm-chart-value, .lm-chart-point-label')] as HTMLElement[];
+            for (const valEl of valEls) {
+                const range = document.createRange();
+                range.selectNodeContents(valEl);
+                const vr = range.getBoundingClientRect();
                 if (vr.width < 0.5 || vr.height < 0.5) continue;
                 const cs = getComputedStyle(valEl);
                 const fgRgba = parseRgba(cs.color);
@@ -762,6 +778,14 @@ const run = async (): Promise<void> => {
                             : Math.min(contrastRatio(fg, barBg), contrastRatio(fg, surfaceBg));
                     } else {
                         ratio = contrastRatio(fg, surfaceBg);
+                        for (const bar of barRects) {
+                            if (bar.el === ownBar || !bar.bg || bar.bg[3] <= 0.5) continue;
+                            const ox = Math.min(vr.right, bar.r.right) - Math.max(vr.left, bar.r.left);
+                            const oy = Math.min(vr.bottom, bar.r.bottom) - Math.max(vr.top, bar.r.top);
+                            if (ox > 1.5 && oy > 1.5) {
+                                ratio = Math.min(ratio, contrastRatio(fg, [bar.bg[0], bar.bg[1], bar.bg[2]]));
+                            }
+                        }
                     }
                 }
                 if (ratio < 3.0) {
