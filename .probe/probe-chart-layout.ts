@@ -760,9 +760,13 @@ const run = async (): Promise<void> => {
                 if (!fgRgba) continue;
                 const fg: [number, number, number] = [fgRgba[0], fgRgba[1], fgRgba[2]];
                 const selfBg = parseRgba(cs.backgroundColor);
+                const strokeBg = cs.paintOrder.includes('stroke') && parseFloat(cs.webkitTextStrokeWidth || '0') >= 2
+                    ? parseRgba(cs.webkitTextStrokeColor) : null;
                 let ratio: number;
                 if (selfBg && selfBg[3] > 0.8) {
                     ratio = contrastRatio(fg, [selfBg[0], selfBg[1], selfBg[2]]);
+                } else if (strokeBg && strokeBg[3] > 0.8) {
+                    ratio = contrastRatio(fg, [strokeBg[0], strokeBg[1], strokeBg[2]]);
                 } else {
                     const ownBar = valEl.closest('.lm-chart-bar') as HTMLElement | null;
                     const isInside = valEl.getAttribute('data-inside') === 'true'

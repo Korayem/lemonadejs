@@ -489,9 +489,8 @@
 .lm-chart-value[data-backed='true'],
 .lm-chart-point-label[data-backed='true'] {
     z-index: 2;
-    background: var(--lm-chart-surface);
-    padding: 0 3px;
-    border-radius: 3px;
+    -webkit-text-stroke: 3.5px var(--lm-chart-surface);
+    paint-order: stroke fill;
     line-height: 1.2;
 }
 

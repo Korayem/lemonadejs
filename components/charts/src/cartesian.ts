@@ -301,11 +301,11 @@ const hitsScene = (
 };
 
 interface BarLabelPlacement {
-    hidden: boolean;
-    inside: boolean;
-    backed: boolean;
-    reloc: boolean;
-    style: Record<string, string | number>;
+    hidden?: boolean;
+    inside?: boolean;
+    backed?: boolean;
+    reloc?: boolean;
+    style?: Record<string, string | number>;
 }
 
 /**
@@ -334,14 +334,12 @@ const placeBarLabel = (
     if (scene.horizontal) {
         const yT = (bar.t + bar.b - lh) / 2;
         const defBox: ObsBox = neg ? { l: bar.l - 4 - lw, t: yT, r: bar.l - 4, b: yT + lh } : { l: bar.r + 4, t: yT, r: bar.r + 4 + lw, b: yT + lh };
-        const darkBody = hitsDarkBody(scene, defBox, bar.col, bar.slot);
-        const effBox: ObsBox = darkBody ? { l: defBox.l - 3, t: defBox.t, r: defBox.r + 3, b: defBox.b } : defBox;
-        if (tryPut(effBox, true)) return darkBody ? { hidden: false, inside: false, backed: true, reloc: false, style: {} } : null;
+        if (tryPut(defBox, true)) return hitsDarkBody(scene, defBox, bar.col, bar.slot) ? { backed: true } : null;
         if (bh >= lh + 2 && bw >= lw + 10) {
             const inBox: ObsBox = neg ? { l: bar.l + 5, t: yT, r: bar.l + 5 + lw, b: yT + lh } : { l: bar.r - 5 - lw, t: yT, r: bar.r - 5, b: yT + lh };
-            if (tryPut(inBox, true)) return { hidden: false, inside: true, backed: false, reloc: false, style: { color: textOn(barColor) } };
+            if (tryPut(inBox, true)) return { inside: true, style: { color: textOn(barColor) } };
         }
-        return { hidden: true, inside: false, backed: false, reloc: false, style: {} };
+        return { hidden: true };
     }
 
     const cx = (bar.l + bar.r) / 2;
@@ -350,30 +348,26 @@ const placeBarLabel = (
     const eh = wraps ? lh * 2 : lh;
     const defT = neg ? bar.b + 3 : bar.t - 3 - eh;
     const defBox: ObsBox = { l: cx - ew / 2, t: defT, r: cx + ew / 2, b: defT + eh };
-    const darkBody = hitsDarkBody(scene, defBox, bar.col, bar.slot);
-    const effBox: ObsBox = darkBody ? { l: cx - lw / 2 - 3, t: defT, r: cx + lw / 2 + 3, b: defT + lh } : defBox;
-    if (tryPut(effBox, true)) {
-        if (darkBody) return { hidden: false, inside: false, backed: true, reloc: false, style: {} };
-        return !wraps && lw > bw + 20 ? { hidden: false, inside: false, backed: false, reloc: true, style: {} } : null;
+    if (tryPut(defBox, true)) {
+        if (hitsDarkBody(scene, defBox, bar.col, bar.slot)) return { backed: true };
+        return !wraps && lw > bw + 20 ? { reloc: true } : null;
     }
     if (bh >= lh + 6 && lw + 4 <= bw) {
         const endY = neg ? bar.b - 4 - lh : bar.t + 4;
         const midY = bar.t + (bh - lh) / 2;
         for (const y of Math.abs(midY - endY) >= 2 ? [endY, midY] : [endY]) {
             if (tryPut({ l: cx - lw / 2, t: y, r: cx + lw / 2, b: y + lh }, true)) {
-                return { hidden: false, inside: true, backed: false, reloc: false, style: { top: Math.round(y - bar.t) + 'px', color: textOn(barColor) } };
+                return { inside: true, style: { top: Math.round(y - bar.t) + 'px', color: textOn(barColor) } };
             }
         }
     }
     const bT = neg ? bar.b + 3 : bar.t - 3 - lh;
-    if (scene.segs.length && tryPut({ l: cx - lw / 2 - 3, t: bT, r: cx + lw / 2 + 3, b: bT + lh }, false)) {
-        return { hidden: false, inside: false, backed: true, reloc: false, style: {} };
-    }
-    return { hidden: true, inside: false, backed: false, reloc: false, style: {} };
+    if (scene.segs.length && tryPut({ l: cx - lw / 2, t: bT, r: cx + lw / 2, b: bT + lh }, false)) return { backed: true };
+    return { hidden: true };
 };
 
 /** Place a point value label attached directly above or below its point (line,
- *  area, stackedarea, scatter). Adds surface backing over dark bar bodies and
+ *  area, stackedarea, scatter). Adds surface halo over dark bar bodies and
  *  hides when neither attached spot is clear of labels, markers, or bar ends. */
 export const placePointLabel = (
     scene: LabelScene,
@@ -386,9 +380,8 @@ export const placePointLabel = (
     const lh = Math.ceil(scene.valPx * 1.25);
     const trySide = (t: number): { backed: boolean } | null => {
         const b: ObsBox = { l: px - lw / 2, t, r: px + lw / 2, b: t + lh };
-        const backed = hitsDarkBody(scene, b, -1, -1);
-        const eff: ObsBox = backed ? { l: b.l - 3, t: b.t, r: b.r + 3, b: b.b } : b;
-        return !hitsScene(scene, eff, -1, -1, false, ownMarker) && tryPlaceBox(scene.placedLabels, eff, scene.bounds, 1.5) ? { backed } : null;
+        return !hitsScene(scene, b, -1, -1, false, ownMarker) && tryPlaceBox(scene.placedLabels, b, scene.bounds, 1.5)
+            ? { backed: hitsDarkBody(scene, b, -1, -1) } : null;
     };
     const above = trySide(py - 7 - lh);
     if (above) return { pos: 'above', backed: above.backed };
@@ -957,7 +950,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                         data-inside="${placed && placed.inside ? 'true' : false}"
                         data-backed="${placed && placed.backed ? 'true' : false}"
                         data-reloc="${placed && placed.reloc ? 'true' : false}"
-                        style="${placed && Object.keys(placed.style).length ? css(placed.style) : false}">${labelText}</span>` : false
+                        style="${placed && placed.style && Object.keys(placed.style).length ? css(placed.style) : false}">${labelText}</span>` : false
                 }</div>`;
             });
 
@@ -1609,7 +1602,7 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
                         data-inside="${placed && placed.inside ? 'true' : false}"
                         data-backed="${placed && placed.backed ? 'true' : false}"
                         data-reloc="${placed && placed.reloc ? 'true' : false}"
-                        style="${placed && Object.keys(placed.style).length ? css(placed.style) : false}">${text}</span>` : false
+                        style="${placed && placed.style && Object.keys(placed.style).length ? css(placed.style) : false}">${text}</span>` : false
                 }</div></div>
             </div>
         </div>`;
