@@ -483,13 +483,9 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         )
         : 0;
 
-    // Target interval count for niceScale/niceExtent: shrink on short plots
-    // so the scale itself steps cleanly instead of cramming 6+ ticks together.
+    // Tick line height for vertical tick-label thinning (scales stay upstream)
     const vTickSpec = axisFontSpec(m.fonts, rightOnly ? 'y2labels' : 'ylabels', rootSize, rootFamily, rightOnly ? 'ylabels' : undefined);
     const vTickH = Math.ceil(vTickSpec.px * 1.25);
-    const scaleTarget = !horizontal && plotH > 0
-        ? Math.min(4, Math.max(1, Math.floor(plotH / (vTickH + 10))))
-        : 4;
 
     // Build a scale for a set of series (one per y-axis); fixedK aligns the
     // secondary axis to the primary's interval count so gridlines line up.
@@ -576,10 +572,10 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
             // pure line set: a zero-free extent (niceScale would re-anchor
             // the axis at zero); ticks come back ascending → flip for the
             // top-down gridline rows
-            const sc = niceExtent(dmin, dmax, scaleTarget);
+            const sc = niceExtent(dmin, dmax, 4);
             lo = sc.lo; hi = sc.hi; ticks = [...sc.ticks].reverse();
         } else {
-            const sc = niceScale(dmin, dmax, scaleTarget);
+            const sc = niceScale(dmin, dmax);
             lo = sc.lo; hi = sc.hi; ticks = sc.ticks;
             // Horizontal unstacked bars place value labels past the bar end:
             // expand auto bounds when measured label text would reach past the plot edge.
@@ -608,7 +604,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                     }
                 }
                 if (reqHi > hi || reqLo < lo) {
-                    const adj = niceScale(reqLo, reqHi, scaleTarget);
+                    const adj = niceScale(reqLo, reqHi);
                     lo = adj.lo; hi = adj.hi; ticks = adj.ticks;
                 }
             }
@@ -636,15 +632,16 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
     const baseV = primary.baseV;
     const fmtTick = (t: number, sc: Scale): string => (sc.percent ? Math.round(t) + '%' : fmt(t));
 
+    const zeroIdxOf = (ts: number[]): number => ts.findIndex((t) => Math.abs(t) < 1e-9);
     // Precompute vertical gutters and line obstacles for combo charts so bar
     // value labels can move clear of crossing line paths and markers.
     const rightScale = rightOnly ? primary : secondary;
     const rightSpec = axisFontSpec(m.fonts, 'y2labels', rootSize, rootFamily, 'ylabels');
     const rightTickMask = rightScale && rightGap
-        ? thinTickMask(rightScale.ticks.map(() => Math.ceil(rightSpec.px * 1.25)), plotH, 6)
+        ? thinTickMask(rightScale.ticks.map(() => Math.ceil(rightSpec.px * 1.25)), plotH, 4, zeroIdxOf(rightScale.ticks))
         : [];
     const leftLabels = m.ylabels && !rightOnly;
-    const leftTickMask = !horizontal && leftLabels ? thinTickMask(ticks.map(() => vTickH), plotH, 6) : [];
+    const leftTickMask = !horizontal && leftLabels ? thinTickMask(ticks.map(() => vTickH), plotH, 4, zeroIdxOf(ticks)) : [];
     const leftTickLabels = !horizontal && leftLabels ? ticks.filter((_, i) => leftTickMask[i]).map((t) => fmtTick(t, primary)) : [];
     const rightTickLabels = !horizontal && rightScale && rightGap
         ? rightScale.ticks.filter((_, i) => rightTickMask[i]).map((t) => fmtTick(t, rightScale)) : [];
@@ -1249,9 +1246,10 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         const x2Spec = axisFontSpec(m.fonts, 'x2labels', rootSize, rootFamily, 'xlabels');
         const hAvail = box && box.plotW > 0 ? Math.max(0, box.plotW - ycatsW - 10) : 0;
         const hRowData = (sc: Scale, spec: { font: string; px: number }): { labels: string[]; widths: number[]; mask: boolean[] } => {
-            const labels = [...sc.ticks].reverse().map((t) => fmtTick(t, sc));
+            const ordered = [...sc.ticks].reverse();
+            const labels = ordered.map((t) => fmtTick(t, sc));
             const widths = labels.map((s) => measureTextWidth(s, spec.font, spec.px));
-            const mask = thinTickMask(widths, hAvail, 10);
+            const mask = thinTickMask(widths, hAvail, 10, zeroIdxOf(ordered));
             return { labels, widths, mask };
         };
         const bottomRow = showBottom && m.xlabels ? hRowData(primary, xSpec) : null;
@@ -1435,7 +1433,7 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
         })}"></div>`);
     const wfBox = ctx.metrics.value;
     const wfTickH = Math.ceil(axisFontSpec(m.fonts, 'ylabels', wfBox ? wfBox.fontSize : 16, wfBox ? wfBox.fontFamily : DEFAULT_CHART_FONT).px * 1.25);
-    const wfMask = thinTickMask(sc.ticks.map(() => wfTickH), wfBox ? wfBox.plotH : 0, 6);
+    const wfMask = thinTickMask(sc.ticks.map(() => wfTickH), wfBox ? wfBox.plotH : 0, 4, sc.ticks.findIndex((t) => Math.abs(t) < 1e-9));
     const wfGVars = gutterVars(m, ctx, m.ylabels, sc.ticks.filter((_, i) => wfMask[i]).map((t) => ctx.fmt(t)));
     const wfCatAxis = m.xlabels ? buildCatAxis(m, ctx, shown.map((s) => s.name || ''), wfGVars, m.ylabels, false) : false;
     return html`<div class="lm-chart-plotblock" style="${Object.keys(wfGVars).length ? css(wfGVars) : false}">
@@ -1461,7 +1459,7 @@ export const waterfallChart = (m: Model, ctx: RenderCtx): View => {
 const cartesianFrame = (m: Model, ticksDesc: number[], n: number, colMark: (i: number) => View | false, ctx: RenderCtx, overlay?: View | false): View => {
     const fBox = ctx.metrics.value;
     const fTickH = Math.ceil(axisFontSpec(m.fonts, 'ylabels', fBox ? fBox.fontSize : 16, fBox ? fBox.fontFamily : DEFAULT_CHART_FONT).px * 1.25);
-    const fMask = thinTickMask(ticksDesc.map(() => fTickH), fBox ? fBox.plotH : 0, 6);
+    const fMask = thinTickMask(ticksDesc.map(() => fTickH), fBox ? fBox.plotH : 0, 4, ticksDesc.findIndex((t) => Math.abs(t) < 1e-9));
     const fGVars = gutterVars(m, ctx, m.ylabels, ticksDesc.filter((_, i) => fMask[i]).map((t) => ctx.fmt(t)));
     const fLabels = Array.from({ length: n }, (_, i) => (m.categories[i] != null ? String(m.categories[i]) : ''));
     const fCatAxis = m.xlabels ? buildCatAxis(m, ctx, fLabels, fGVars, m.ylabels, false) : false;

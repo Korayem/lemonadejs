@@ -198,8 +198,9 @@ export const scatterChart = (m: Model, ctx: RenderCtx): View => {
     const sPlotH = sBox ? sBox.plotH : 0;
     const yTickH = Math.ceil(axisFontSpec(m.fonts, 'ylabels', sRootSize, sRootFamily).px * 1.25);
     const y2TickH = Math.ceil(axisFontSpec(m.fonts, 'y2labels', sRootSize, sRootFamily, 'ylabels').px * 1.25);
-    const yMask = leftLabels ? thinTickMask(yTicks.map(() => yTickH), sPlotH, 6) : [];
-    const y2Mask = rightShown ? thinTickMask(rightTicks.map(() => y2TickH), sPlotH, 6) : [];
+    const zIdx = (ts: number[]): number => ts.findIndex((t) => Math.abs(t) < 1e-9);
+    const yMask = leftLabels ? thinTickMask(yTicks.map(() => yTickH), sPlotH, 4, zIdx(yTicks)) : [];
+    const y2Mask = rightShown ? thinTickMask(rightTicks.map(() => y2TickH), sPlotH, 4, zIdx(rightTicks)) : [];
     const rightAxis = rightShown
         ? html`<div class="lm-chart-grid-right">${rightTicks.map(
             (t, i) => html`<div class="lm-chart-gridline-r">${
@@ -216,7 +217,7 @@ export const scatterChart = (m: Model, ctx: RenderCtx): View => {
     const leftGutterPx = leftLabels ? (parseInt(gVars['--lm-chart-gutter'] || '44', 10) || 44) : 10;
     const rightGutterPx = rightShown ? (parseInt(gVars['--lm-chart-gutter-r'] || '40', 10) || 40) : 10;
     const xAvail = sBox && sBox.plotW > 0 ? Math.max(0, sBox.plotW - leftGutterPx - rightGutterPx) : 0;
-    const xMask = m.xlabels ? thinTickMask(xTickLabels.map((s) => measureTextWidth(s, xSpec.font, xSpec.px)), xAvail, 10) : [];
+    const xMask = m.xlabels ? thinTickMask(xTickLabels.map((s) => measureTextWidth(s, xSpec.font, xSpec.px)), xAvail, 10, zIdx(xTicks)) : [];
     return html`<div class="lm-chart-plotblock" style="${Object.keys(gVars).length ? css(gVars) : false}">
         <div class="lm-chart-area">
             ${m.ytitle && !rightOnly ? html`<div class="lm-chart-ytitle"><span>${m.ytitle}</span></div>` : false}

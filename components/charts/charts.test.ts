@@ -2777,4 +2777,77 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('tick thinning keeps both axis ends, keeps zero on signed data, and preserves upstream scale domain (#5)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 8 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 75 : 150;
+            },
+        });
+        try {
+            // 1. Short 150px line chart with values 36..54 keeps upstream domain 35..55,
+            //    all 5 gridlines, and middle tick 45 (3 labels: 55, 45, 35)
+            h = t(Chart, {
+                type: 'line',
+                height: 150,
+                legend: false,
+                categories: ['A', 'B', 'C', 'D'],
+                series: [{ name: 'Trend', data: [36, 44, 48, 54] }],
+            });
+            const gridlines = h.queryAll('.lm-chart-grid .lm-chart-gridline');
+            const yTicks = h.queryAll('.lm-chart-tick').map((e) => e.textContent);
+            expect(gridlines.length).toBe(5);
+            expect(yTicks).toEqual(['55', '45', '35']);
+            h.unmount();
+
+            // 2. Even tick count (6 ticks: $0..$1000) keeps BOTH axis ends ($0.00 and $1000.00) when thinned
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                categories: ['A', 'B'],
+                series: [{ name: 'Total', data: [904.37, 12.40] }],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                labels: false,
+            });
+            const xTicks = h.queryAll('.lm-chart-xval span').map((e) => e.textContent);
+            expect(xTicks[0]).toBe('$0.00');
+            expect(xTicks[xTicks.length - 1]).toBe('$1000.00');
+            h.unmount();
+
+            // 3. Signed data keeps both axis ends AND 0 when thinned on a short plot
+            Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+                configurable: true,
+                get() {
+                    return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 68 : 110;
+                },
+            });
+            h = t(Chart, {
+                type: 'bar',
+                height: 110,
+                legend: false,
+                categories: ['A', 'B'],
+                series: [{ name: 'Delta', data: [-40, 60] }],
+            });
+            const signedTicks = h.queryAll('.lm-chart-tick').map((e) => e.textContent);
+            expect(signedTicks[0]).toBe('60');
+            expect(signedTicks[signedTicks.length - 1]).toBe('-40');
+            expect(signedTicks).toContain('0');
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });
