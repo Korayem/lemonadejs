@@ -3339,4 +3339,90 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('heatmap, treemap, funnel, continuous x-axis and scatter measure text against their slots', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7.5 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 340 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 220 });
+        try {
+            // 1. Heatmap: dense columns thin keeping first & last; narrow cells hide oversized values
+            h = t(Chart, {
+                type: 'heatmap', height: 220, labels: true, compact: false,
+                categories: Array.from({ length: 12 }, (_, i) => `Col-${String(i + 1).padStart(2, '0')}`),
+                series: Array.from({ length: 6 }, (_, r) => ({
+                    name: `Region ${r + 1}`,
+                    data: Array.from({ length: 12 }, (_, c) => 1000 + r * 100 + c * 10),
+                })),
+            });
+            const hCols = h.queryAll('.lm-chart-heat-xaxis .lm-chart-cat-label').map((e) => e.textContent).filter(Boolean);
+            expect(hCols.length).toBeLessThan(12);
+            expect(hCols[0]).toBe('Col-01');
+            expect(hCols[hCols.length - 1]).toBe('Col-12');
+            expect(h.queryAll('.lm-chart-heat-cell > span').length).toBe(0);
+            h.unmount();
+
+            // 2. Treemap: tiny tiles omit labels that would overflow
+            h = t(Chart, {
+                type: 'treemap', height: 220, labels: true,
+                series: [{ data: [
+                    { name: 'Primary', value: 500 },
+                    { name: 'Long Tiny Segment Name', value: 35 },
+                    { name: 'Another Tiny Segment', value: 30 },
+                ] }],
+            });
+            const tmNames = h.queryAll('.lm-chart-treemap-name').map((e) => e.textContent);
+            expect(tmNames).toContain('Primary');
+            expect(tmNames).not.toContain('Long Tiny Segment Name');
+            h.unmount();
+
+            // 3. Funnel: wide label on narrow trapezoid moves outside (or hides if no room)
+            h = t(Chart, {
+                type: 'funnel', height: 220, labels: true,
+                series: [{ data: [
+                    { name: 'Visits', value: 1000 },
+                    { name: 'Signups', value: 260 },
+                    { name: 'Long Conversion Stage Name', value: 90 },
+                ] }],
+            });
+            const fLbls = h.queryAll('.lm-chart-funnel-label');
+            expect(fLbls.some((el) => el.textContent?.includes('Visits') && el.getAttribute('data-out') !== 'true')).toBe(true);
+            expect(fLbls.every((el) => !(el.textContent?.includes('Long Conversion Stage Name') && el.getAttribute('data-out') !== 'true'))).toBe(true);
+            h.unmount();
+
+            // 4. Continuous datetime x-axis thins colliding ticks keeping first & last
+            h = t(Chart, {
+                type: 'line', xtype: 'datetime', height: 220, legend: false,
+                series: [{
+                    name: 'Load',
+                    data: Array.from({ length: 14 }, (_, i) => ({ x: Date.UTC(2026, 0, i + 1), y: 40 + (i % 5) * 8 })),
+                }],
+            });
+            const xt = h.queryAll('.lm-chart-xtick > span').map((e) => e.textContent);
+            expect(xt.length).toBeGreaterThanOrEqual(2);
+            expect(xt.length).toBeLessThan(14);
+            h.unmount();
+
+            // 5. Scatter value labels drop colliding duplicates via placePointLabel
+            h = t(Chart, {
+                type: 'scatter', height: 220, labels: true, legend: false,
+                series: [{ name: 'Pts', data: [
+                    { x: 10, y: 50 }, { x: 10.1, y: 50.1 }, { x: 10.2, y: 50.2 }, { x: 80, y: 80 },
+                ] }],
+            });
+            const scLbls = h.queryAll('.lm-chart-point-label');
+            expect(scLbls.length).toBeGreaterThanOrEqual(2);
+            expect(scLbls.length).toBeLessThan(4);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });

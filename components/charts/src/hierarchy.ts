@@ -7,8 +7,8 @@
  * Children inherit their root ancestor's colour, lightened per depth.
  */
 import { css, html, type View } from 'lemonadejs';
-import type { Model, NormPoint, RenderCtx } from './model';
-import { annulus, lerpColor, polar, sector, textOn } from './helpers';
+import { axisFontSpec, type Model, type NormPoint, type RenderCtx } from './model';
+import { DEFAULT_CHART_FONT, annulus, lerpColor, measureTextWidth, polar, sector, textOn, vbPlacer } from './helpers';
 
 interface TNode { p: NormPoint; i: number; children: TNode[]; total: number; depth: number; }
 
@@ -51,6 +51,12 @@ export const sunburstChart = (m: Model, ctx: RenderCtx): View => {
     const cells: View[] = [];
     const labels: View[] = [];
 
+    const sBox = ctx.metrics.value;
+    const sArea = sBox && sBox.plotW > 0 && sBox.plotH > 0 ? Math.min(sBox.plotW, sBox.plotH) : 0;
+    const sSp = axisFontSpec(m.fonts, null, sBox ? sBox.fontSize : 16, sBox ? sBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.65, true);
+    const putSun = vbPlacer(sArea, sArea, 100, 100, sSp.font, sSp.px);
+    const sLh = Math.ceil(sSp.px * 1.25);
+
     const place = (n: TNode, start: number, end: number, rootColor: string): void => {
         const rIn = RIN + n.depth * step;
         const rOut = rIn + step - 0.5;
@@ -63,9 +69,17 @@ export const sunburstChart = (m: Model, ctx: RenderCtx): View => {
             onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}"
             onclick="${() => ctx.fire(n.p, 0, n.i)}" />`);
         if (m.labels && spanA > 15 && n.p.name) {
-            const [x, y] = polar((start + end) / 2, (rIn + rOut) / 2);
-            labels.push(html`<span class="lm-chart-sun-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%', color: textOn(color) })}"
-                >${n.p.name}</span>`);
+            const rMid = (rIn + rOut) / 2;
+            const [x, y] = polar((start + end) / 2, rMid);
+            const fits = sArea <= 0 || (
+                measureTextWidth(n.p.name, sSp.font, sSp.px) <= 2 * ((rMid / 100) * sArea) * Math.sin(((Math.min(spanA, 180) * Math.PI) / 180) / 2) + 2
+                && sLh <= ((rOut - rIn) / 100) * sArea + 2
+                && putSun(n.p.name, x, y)
+            );
+            if (fits) {
+                labels.push(html`<span class="lm-chart-sun-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%', color: textOn(color) })}"
+                    >${n.p.name}</span>`);
+            }
         }
         // children split the parent's span by their totals; a parent's own
         // value (if any) is the unfilled remainder at the end of its span
@@ -100,16 +114,29 @@ export const icicleChart = (m: Model, ctx: RenderCtx): View => {
     const rowH = 100 / levels;
     const tiles: View[] = [];
 
+    const iBox = ctx.metrics.value;
+    const iW = iBox && iBox.plotW > 0 ? iBox.plotW : 0;
+    const iH = iBox && iBox.plotH > 0 ? iBox.plotH : 0;
+    const iSp = axisFontSpec(m.fonts, null, iBox ? iBox.fontSize : 16, iBox ? iBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.72, true);
+    const iLh = Math.ceil(iSp.px * 1.25);
+
     const place = (n: TNode, x0: number, x1: number, rootColor: string): void => {
         const color = shade(rootColor, n.depth);
         const w = x1 - x0;
         const tip = (ev: MouseEvent): void => ctx.showTip(ev, n.p.name || '—', [{ name: '', value: ctx.fmt(n.total), color }]);
+        const tileW = (w / 100) * iW;
+        const tileH = (rowH / 100) * iH;
+        const valTxt = ctx.fmt(n.total);
+        const showName = !!n.p.name && (iW > 0 && iH > 0
+            ? (tileW >= measureTextWidth(n.p.name, iSp.font, iSp.px) + 8 && tileH >= iLh + 4)
+            : w > 7);
+        const showVal = m.labels && showName && (iW <= 0 || tileW >= measureTextWidth(n.p.name + ' ' + valTxt, iSp.font, iSp.px) + 8);
         tiles.push(html`<div class="lm-chart-icicle-tile"
             style="${css({ left: x0 + '%', top: (n.depth * rowH) + '%', width: w + '%', height: rowH + '%', background: color, color: textOn(color) })}"
             onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}"
             onclick="${() => ctx.fire(n.p, 0, n.i)}">${
-            w > 7 && n.p.name ? html`<span class="lm-chart-icicle-name">${n.p.name}${
-                m.labels ? html` <span class="lm-chart-icicle-val">${ctx.fmt(n.total)}</span>` : false
+            showName ? html`<span class="lm-chart-icicle-name">${n.p.name}${
+                showVal ? html` <span class="lm-chart-icicle-val">${valTxt}</span>` : false
             }</span>` : false
         }</div>`);
         let a = x0;

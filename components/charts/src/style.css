@@ -1578,7 +1578,7 @@
 
 .lm-chart-heat-xaxis {
     display: flex;
-    padding-left: 76px;
+    padding-left: var(--lm-heat-row-w, 76px);
     gap: 2px;
 }
 
@@ -1586,6 +1586,9 @@
     flex: 1 1 0;
     min-width: 0;
 }
+
+.lm-chart-heat-xaxis .lm-chart-cat[data-edge='start'] { justify-content: flex-start; }
+.lm-chart-heat-xaxis .lm-chart-cat[data-edge='end'] { justify-content: flex-end; }
 
 .lm-chart-heat-scale {
     display: flex;

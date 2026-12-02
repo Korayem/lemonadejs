@@ -4,8 +4,17 @@
  */
 import { css, html, type View } from 'lemonadejs';
 import { PALETTES, axisFontSpec, fillVar, showLabels, type Model, type NormPoint, type RenderCtx } from './model';
-import { DEFAULT_CHART_FONT, R, annulus, f, kbKeydown, measureTextWidth, niceScale, polar, roundedRing, textOn, tryPlaceBox, wedge, type ObsBox } from './helpers';
+import { DEFAULT_CHART_FONT, R, annulus, f, kbKeydown, measureTextWidth, niceScale, polar, roundedRing, textOn, tryPlaceBox, vbPlacer, wedge, type ObsBox } from './helpers';
 import { lineColor, markerStyle } from './cartesian';
+
+/** Square-area viewBox placer for radial charts inside `.lm-chart-pie-area`. */
+const piePlacer = (m: Model, ctx: RenderCtx, em = 0.72, bold = false) => {
+    const box = ctx.metrics.value;
+    const area = box && box.plotW > 0 && box.plotH > 0 ? Math.min(box.plotW, box.plotH) : 0;
+    const padX = box && area > 0 ? Math.max(0, (box.w - area) / 2) : 0;
+    const sp = axisFontSpec(m.fonts, null, box ? box.fontSize : 16, box ? box.fontFamily : DEFAULT_CHART_FONT, undefined, em, bold);
+    return vbPlacer(area, area, 100, 100, sp.font, sp.px, area > 0 ? { l: -padX, t: -8, r: area + padX, b: area + 8 } : null);
+};
 
 /** Inline tip for the keyboard-active mark (the radial twin of the
  *  cartesian .lm-chart-kbtip; state-driven, survives rebuilds). */
@@ -118,18 +127,24 @@ export const radarChart = (m: Model, ctx: RenderCtx): View => {
         }
     });
     // category labels (HTML overlay, fixed px) unless raxis.labels is off
+    const putCat = piePlacer(m, ctx, 0.72);
     const labels = ra.labels ? Array.from({ length: cats }, (_, i) => {
         const [x, y] = at(i, RR + 8);
-        return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}"
-            >${m.categories[i] != null ? m.categories[i] : ''}</span>`;
+        const text = m.categories[i] != null ? String(m.categories[i]) : '';
+        if (!text || !putCat(text, x, y)) return false as const;
+        return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
     }) : [];
     // ring values up the 12-o'clock spoke (Highcharts yAxis labels):
     // raxis.ticks decides, else they come with the chart's value labels
     const showTicks = ra.ticks != null ? ra.ticks : m.labels;
+    const putTick = piePlacer(m, ctx, 0.62);
     const tickLabels = showTicks
-        ? Array.from({ length: nR }, (_, j) => j + 1).map((k) => html`<span class="lm-chart-radar-tickval"
-            style="${css({ left: '50.5%', top: (50 - (RR * k) / nR).toFixed(2) + '%' })}">${
-            ctx.fmt(ra.reverse ? hi - (span * k) / nR : lo + (span * k) / nR)}</span>`)
+        ? Array.from({ length: nR }, (_, j) => j + 1).map((k) => {
+            const y = 50 - (RR * k) / nR;
+            const text = ctx.fmt(ra.reverse ? hi - (span * k) / nR : lo + (span * k) / nR);
+            if (!putTick(text, 50.5, y, 'l')) return false as const;
+            return html`<span class="lm-chart-radar-tickval" style="${css({ left: '50.5%', top: y.toFixed(2) + '%' })}">${text}</span>`;
+        })
         : [];
 
     return html`<div class="lm-chart-pie-core">
@@ -179,9 +194,11 @@ export const radialbarChart = (m: Model, ctx: RenderCtx): View => {
             ? (n ? 'Chart, ' + n + ' points. Use arrow keys to explore.' : '')
             : (m.categories[kbi] != null ? m.categories[kbi] : '#' + kbi) + ': ' + kbVals(kbi) +
                 '. Point ' + (kbi + 1) + ' of ' + n + '.';
+        const putRadCat = piePlacer(m, ctx, 0.72);
+        const putRadTick = piePlacer(m, ctx, 0.65);
         for (let i = 0; i < n; i++) {
             const r = R0 - per * i - th / 2;
-            const cat = m.categories[i] != null ? m.categories[i] : '';
+            const cat = m.categories[i] != null ? String(m.categories[i]) : '';
             let acc = 0;
             for (const s of vis) {
                 const p = s.points[i];
@@ -201,16 +218,20 @@ export const radialbarChart = (m: Model, ctx: RenderCtx): View => {
                     onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}"
                     onclick="${() => ctx.fire(p, m.series.indexOf(s), i)}" />`);
             }
-            leads.push(html`<line class="lm-chart-radial-lead"
-                x1="${f(LABEL_X + 0.5)}" y1="${f(50 - r)}" x2="50" y2="${f(50 - r)}" />`);
-            catLabels.push(html`<span class="lm-chart-radial-cat"
-                style="${css({ left: LABEL_X + '%', top: (50 - r) + '%' })}">${cat}</span>`);
+            if (cat && putRadCat(cat, LABEL_X, 50 - r, 'r')) {
+                leads.push(html`<line class="lm-chart-radial-lead"
+                    x1="${f(LABEL_X + 0.5)}" y1="${f(50 - r)}" x2="50" y2="${f(50 - r)}" />`);
+                catLabels.push(html`<span class="lm-chart-radial-cat"
+                    style="${css({ left: LABEL_X + '%', top: (50 - r) + '%' })}">${cat}</span>`);
+            }
         }
         const tickLabels = m.labels
             ? niceScale(0, peak).ticks.filter((t) => t >= 0 && t < hi - 1e-9).map((t) => {
                 const [x, y] = polar((t / hi) * 360, R0 + 5);
+                const text = ctx.fmt(t);
+                if (!putRadTick(text, x, y)) return false as const;
                 return html`<span class="lm-chart-radial-tick"
-                    style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${ctx.fmt(t)}</span>`;
+                    style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
             })
             : [];
         return html`<div class="lm-chart-pie-core">
@@ -326,11 +347,13 @@ export const polarareaChart = (m: Model, ctx: RenderCtx): View => {
                 onclick="${() => ctx.fire(e.p, 0, e.i)}" />`;
         return shape;
     });
+    const putPolar = piePlacer(m, ctx, 0.72);
     const labels = m.labels
         ? entries.map((e, k) => {
             const [x, y] = polar(((k + 0.5) * 360) / n, RMAX + 6);
-            return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}"
-                >${e.p.name || ctx.fmt(e.p.value)}</span>`;
+            const text = e.p.name || ctx.fmt(e.p.value);
+            if (!putPolar(text, x, y)) return false as const;
+            return html`<span class="lm-chart-radar-label" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${text}</span>`;
         })
         : [];
     return html`<div class="lm-chart-pie-core">
@@ -386,7 +409,17 @@ export const gaugeChart = (m: Model, ctx: RenderCtx): View => {
         return html`<line class="lm-chart-gauge-tickline" data-major="${k % 8 === 0 ? 'true' : false}"
             x1="${x0.toFixed(2)}" y1="${y0.toFixed(2)}" x2="${x1.toFixed(2)}" y2="${y1.toFixed(2)}" />`;
     });
-    const tickLabels = scaleTicks.map((t) => {
+    const putGauge = piePlacer(m, ctx, 0.65);
+    const gOrder = scaleTicks.length > 1
+        ? [0, scaleTicks.length - 1, ...scaleTicks.map((_, i) => i).slice(1, -1)]
+        : scaleTicks.map((_, i) => i);
+    const gKeep = new Set<number>();
+    for (const i of gOrder) {
+        const [x, y] = polar(angleOf(scaleTicks[i]), r + 8);
+        if (putGauge(ctx.fmt(scaleTicks[i]), x, y)) gKeep.add(i);
+    }
+    const tickLabels = scaleTicks.map((t, i) => {
+        if (!gKeep.has(i)) return false as const;
         const [x, y] = polar(angleOf(t), r + 8);
         return html`<span class="lm-chart-gauge-tick" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${ctx.fmt(t)}</span>`;
     });
@@ -432,12 +465,26 @@ export const funnelChart = (m: Model, ctx: RenderCtx): View => {
             onmousemove="${(e: MouseEvent) => ctx.showTip(e, p.name || '', [{ name: '', value: ctx.fmt(p.value), color: palette[i] }])}"
             onmouseleave="${ctx.hideTip}" />`;
     });
+    const fBox = ctx.metrics.value;
+    const fW = fBox && fBox.plotW > 0 ? fBox.plotW : 0;
+    const fH = fBox && fBox.plotH > 0 ? fBox.plotH : 0;
+    const fSp = axisFontSpec(m.fonts, null, fBox ? fBox.fontSize : 16, fBox ? fBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.72, true);
+    const putFunnel = vbPlacer(fW, fH, 100, 100, fSp.font, fSp.px);
+    const fLh = Math.ceil(fSp.px * 1.25);
     const labels = pts.map((p, i) => {
-        // narrow segments → label outside to the right (dark), else centred (white)
-        const narrow = half(p.value) < 16;
+        const text = (p.name ? p.name + ': ' : '') + ctx.fmt(p.value);
+        const midHalf = (half(p.value) + half(i + 1 < pts.length ? pts[i + 1].value : p.value)) / 2;
+        const insideW = ((midHalf * 2) / 100) * fW;
+        const tw = fW > 0 ? measureTextWidth(text, fSp.font, fSp.px) : 0;
+        const narrow = fW > 0 ? (half(p.value) < 16 || tw + 8 > insideW) : half(p.value) < 16;
+        const yPct = ((i + 0.5) / n) * 100;
+        if (fW > 0 && fH > 0) {
+            if (!narrow && fLh > fH / n - 2) return false as const;
+            const ok = narrow ? putFunnel(text, 50 + half(p.value) + 2, yPct, 'l') : putFunnel(text, 50, yPct, 'c');
+            if (!ok) return false as const;
+        }
         return html`<div class="lm-chart-funnel-label" data-out="${narrow ? 'true' : false}"
-            style="${css({ top: ((i + 0.5) / n) * 100 + '%', left: narrow ? (50 + half(p.value) + 2) + '%' : '50%' })}"
-            >${(p.name ? p.name + ': ' : '') + ctx.fmt(p.value)}</div>`;
+            style="${css({ top: yPct + '%', left: narrow ? (50 + half(p.value) + 2) + '%' : '50%' })}">${text}</div>`;
     });
     return html`<div class="lm-chart-pie-core">
         <div class="lm-chart-funnel">

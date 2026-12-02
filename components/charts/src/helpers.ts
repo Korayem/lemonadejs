@@ -488,3 +488,25 @@ export const tryPlaceBox = (placed: ObsBox[], box: ObsBox, bounds?: ObsBox | nul
     placed.push(box);
     return true;
 };
+
+/** ViewBox-to-pixel label placer backed by `tryPlaceBox` for SVG/overlay charts. */
+export const vbPlacer = (
+    wPx: number,
+    hPx: number,
+    vw: number,
+    vh: number,
+    font: string,
+    fontPx: number,
+    bounds: ObsBox | null = wPx > 0 && hPx > 0 ? { l: 0, t: 0, r: wPx, b: hPx } : null,
+): ((text: string, xVb: number, yVb: number, align?: 'c' | 'l' | 'r', pad?: number) => boolean) => {
+    const placed: ObsBox[] = [];
+    const th = Math.ceil(fontPx * 1.25);
+    return (text, xVb, yVb, align = 'c', pad = 1) => {
+        if (wPx <= 0 || hPx <= 0) return true;
+        const tw = measureTextWidth(text, font, fontPx);
+        const cx = (xVb / vw) * wPx;
+        const cy = (yVb / vh) * hPx;
+        const l = align === 'l' ? cx : align === 'r' ? cx - tw : cx - tw / 2;
+        return tryPlaceBox(placed, { l, t: cy - th / 2, r: l + tw, b: cy + th / 2 }, bounds, pad);
+    };
+};

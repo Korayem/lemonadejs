@@ -1151,11 +1151,18 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                 }
             }
         }
-        // separate colliding end labels: sort by y and enforce a minimum
-        // vertical spread so two lines ending together stay readable
+        // separate colliding end labels: sort by y and enforce a measured
+        // vertical spread within 3..97% so lines ending together stay clear
         endLabels.sort((a, b) => a.y - b.y);
+        const endGap = plotH > 0 ? Math.max(7, ((Math.ceil(11 * 1.25) + 2) / plotH) * 100) : 7;
         for (let i = 1; i < endLabels.length; i++) {
-            if (endLabels[i].y - endLabels[i - 1].y < 7) endLabels[i].y = endLabels[i - 1].y + 7;
+            if (endLabels[i].y - endLabels[i - 1].y < endGap) endLabels[i].y = endLabels[i - 1].y + endGap;
+        }
+        if (endLabels.length && endLabels[endLabels.length - 1].y > 97) {
+            endLabels[endLabels.length - 1].y = 97;
+            for (let i = endLabels.length - 2; i >= 0; i--) {
+                if (endLabels[i].y > endLabels[i + 1].y - endGap) endLabels[i].y = Math.max(3, endLabels[i + 1].y - endGap);
+            }
         }
         for (const e of endLabels) {
             markers.push(html`<span class="lm-chart-line-endlabel" data-dim="${e.dim}"
@@ -1199,13 +1206,36 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
             .filter((tk) => tk.v >= xmin - 1e-6 && tk.v <= xmax + 1e-6)
             .map((tk) => ({ pos: xAt(tk.v), label: typeof xfmtFn === 'function' ? String(xfmtFn(tk.v)) : tk.label }))
         : [];
+    let xTimePlotW = box && box.plotW > 0 ? Math.max(40, box.plotW - gutters.left - gutters.right) : 0;
+    const xTimeShown = ((): typeof xTicks => {
+        if (!continuousX || xTimePlotW <= 0 || xTicks.length < 2) return xTicks;
+        const xSp = axisFontSpec(m.fonts, 'xlabels', box!.fontSize, box!.fontFamily);
+        const ws = xTicks.map((tk) => measureTextWidth(tk.label, xSp.font, xSp.px));
+        if (!rightGap) {
+            const last = xTicks[xTicks.length - 1];
+            const over = Math.ceil((last.pos / 100) * xTimePlotW + ws[ws.length - 1] / 2 - xTimePlotW + 4);
+            if (over > gutters.right) {
+                gutters.vars['--lm-chart-pad-r'] = over + 'px';
+                xTimePlotW = Math.max(40, box!.plotW - gutters.left - over);
+            }
+        }
+        const fits = (idxs: number[]): boolean => idxs.every((idx, k) => k === 0
+            || (xTicks[idxs[k - 1]].pos / 100) * xTimePlotW + ws[idxs[k - 1]] / 2 + 6 <= (xTicks[idx].pos / 100) * xTimePlotW - ws[idx] / 2);
+        const lastIdx = xTicks.length - 1;
+        for (let d = 1; d <= lastIdx; d++) {
+            const count = Math.floor(lastIdx / d) + 1;
+            const idxs = Array.from({ length: count }, (_, k) => Math.round((k * lastIdx) / (count - 1)));
+            if (fits(idxs)) return idxs.map((i) => xTicks[i]);
+        }
+        return [xTicks[0], xTicks[lastIdx]];
+    })();
     // always rendered: gridlines: false hides it in CSS, where xaxis.grid.show can override
     const xGrid = continuousX
         ? html`<div class="lm-chart-xgrid" data-off="${m.gridlines ? false : 'true'}">${xTicks.map(
             (tk) => html`<div class="lm-chart-vline" style="${css({ left: tk.pos.toFixed(2) + '%' })}"></div>`)}</div>`
         : false;
     const xTimeAxis = continuousX
-        ? html`<div class="lm-chart-xtime">${xTicks.map(
+        ? html`<div class="lm-chart-xtime">${xTimeShown.map(
             (tk) => html`<div class="lm-chart-xtick" style="${css({ left: tk.pos.toFixed(2) + '%' })}"><span>${tk.label}</span></div>`)}</div>`
         : false;
 
@@ -1608,6 +1638,25 @@ const cartesianFrame = (m: Model, ticksDesc: number[], n: number, colMark: (i: n
     </div>`;
 };
 
+/** Shared `tryPlaceBox` label placer for discrete column charts (OHLC, boxplot, range, lollipop). */
+const colLabelPlacer = (m: Model, ctx: RenderCtx, n: number, em = 0.65) => {
+    const box = ctx.metrics.value;
+    const w = box && box.plotW > 0 ? Math.max(40, box.plotW - (m.ylabels ? 54 : 20)) : 0;
+    const h = box && box.plotH > 0 ? box.plotH : 0;
+    const sp = axisFontSpec(m.fonts, null, box ? box.fontSize : 16, box ? box.fontFamily : DEFAULT_CHART_FONT, undefined, em, true);
+    const lh = Math.ceil(sp.px * 1.25);
+    const placed: ObsBox[] = [];
+    const bounds: ObsBox | null = w > 0 && h > 0 ? { l: -2, t: -lh - 6, r: w + 2, b: h + lh + 6 } : null;
+    return (i: number, yPct: number, text: string, pos: 'hi' | 'md' | 'lo'): boolean => {
+        if (!bounds || n <= 0) return true;
+        const cx = ((i + 0.5) / n) * w;
+        const cy = (yPct / 100) * h;
+        const lw = measureTextWidth(text, sp.font, sp.px);
+        const t = pos === 'hi' ? cy - lh - 3 : pos === 'lo' ? cy + 3 : cy - lh / 2;
+        return tryPlaceBox(placed, { l: cx - lw / 2, t, r: cx + lw / 2, b: t + lh }, bounds, 1.5);
+    };
+};
+
 /* ----- candlestick / OHLC ----- */
 export const ohlcChart = (m: Model, ctx: RenderCtx): View => {
     const pts = m.series[0] ? m.series[0].points : [];
@@ -1632,6 +1681,7 @@ export const ohlcChart = (m: Model, ctx: RenderCtx): View => {
         const edge = (kind && kind.bordercolor) || body;
         return { body, edge, width: kind && kind.borderwidth != null ? kind.borderwidth : 1, wick: (ser && ser.bordercolor) || edge };
     };
+    const putVal = colLabelPlacer(m, ctx, n);
     const colMark = (i: number): View | false => {
         const p = pts[i];
         if (!p || p.gap || p.extra.length < 4) return false;
@@ -1642,11 +1692,13 @@ export const ohlcChart = (m: Model, ctx: RenderCtx): View => {
         const bb = yf(Math.min(o, c));
         const tip = (e: MouseEvent): void => ctx.showTip(e, m.categories[i] != null ? String(m.categories[i]) : '',
             [{ name: 'O', value: ctx.fmt(o), color, border: edge }, { name: 'H', value: ctx.fmt(h), color, border: edge }, { name: 'L', value: ctx.fmt(l), color, border: edge }, { name: 'C', value: ctx.fmt(c), color, border: edge }]);
+        const hTxt = ctx.fmt(h);
+        const lTxt = ctx.fmt(l);
         return html`<div class="lm-chart-ohlc" onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}">
             <div class="lm-chart-ohlc-wick" style="${css({ top: yf(h) + '%', height: (yf(l) - yf(h)) + '%', background: wick })}"></div>
             <div class="lm-chart-ohlc-body" style="${css({ top: bt + '%', height: Math.max(0.6, bb - bt) + '%', background: m.type === 'ohlc' ? 'none' : body, borderColor: edge, borderWidth: width })}"></div>
-            ${m.labels ? html`<span class="lm-chart-ohlc-val" data-pos="hi" style="${css({ top: yf(h) + '%' })}">${ctx.fmt(h)}</span>
-                <span class="lm-chart-ohlc-val" data-pos="lo" style="${css({ top: yf(l) + '%' })}">${ctx.fmt(l)}</span>` : false}
+            ${m.labels && putVal(i, yf(h), hTxt, 'hi') ? html`<span class="lm-chart-ohlc-val" data-pos="hi" style="${css({ top: yf(h) + '%' })}">${hTxt}</span>` : false}
+            ${m.labels && putVal(i, yf(l), lTxt, 'lo') ? html`<span class="lm-chart-ohlc-val" data-pos="lo" style="${css({ top: yf(l) + '%' })}">${lTxt}</span>` : false}
         </div>`;
     };
     return cartesianFrame(m, [...sc.ticks].reverse(), n, colMark, ctx);
@@ -1666,21 +1718,25 @@ export const boxplotChart = (m: Model, ctx: RenderCtx): View => {
     const color = (m.series[0] && m.series[0].color) || PALETTES.lemonade[0];
     // lerpColor needs hex; non-hex custom colours fall back to the default
     const fillBase = /^#/.test(color) ? color : PALETTES.lemonade[0];
+    const putVal = colLabelPlacer(m, ctx, n);
     const colMark = (i: number): View | false => {
         const p = pts[i];
         if (!p || p.gap || p.extra.length < 5) return false;
         const [mn, q1, md, q3, mx] = p.extra;
         const tip = (e: MouseEvent): void => ctx.showTip(e, m.categories[i] != null ? String(m.categories[i]) : '',
             [{ name: 'max', value: ctx.fmt(mx), color }, { name: 'Q3', value: ctx.fmt(q3), color }, { name: 'median', value: ctx.fmt(md), color }, { name: 'Q1', value: ctx.fmt(q1), color }, { name: 'min', value: ctx.fmt(mn), color }]);
+        const mxTxt = ctx.fmt(mx);
+        const mdTxt = ctx.fmt(md);
+        const mnTxt = ctx.fmt(mn);
         return html`<div class="lm-chart-box" onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}">
             <div class="lm-chart-box-whisker" style="${css({ top: yf(mx) + '%', height: (yf(mn) - yf(mx)) + '%' })}"></div>
             <div class="lm-chart-box-cap" style="${css({ top: yf(mx) + '%' })}"></div>
             <div class="lm-chart-box-cap" style="${css({ top: yf(mn) + '%' })}"></div>
             <div class="lm-chart-box-rect" style="${css({ top: yf(q3) + '%', height: (yf(q1) - yf(q3)) + '%', borderColor: color, background: lerpColor('#ffffff', fillBase, 0.12) })}"></div>
             <div class="lm-chart-box-median" style="${css({ top: yf(md) + '%', background: color })}"></div>
-            ${m.labels ? html`<span class="lm-chart-box-val" data-pos="hi" style="${css({ top: yf(mx) + '%' })}">${ctx.fmt(mx)}</span>
-                <span class="lm-chart-box-val" data-pos="md" style="${css({ top: yf(md) + '%' })}">${ctx.fmt(md)}</span>
-                <span class="lm-chart-box-val" data-pos="lo" style="${css({ top: yf(mn) + '%' })}">${ctx.fmt(mn)}</span>` : false}
+            ${m.labels && putVal(i, yf(mx), mxTxt, 'hi') ? html`<span class="lm-chart-box-val" data-pos="hi" style="${css({ top: yf(mx) + '%' })}">${mxTxt}</span>` : false}
+            ${m.labels && putVal(i, yf(md), mdTxt, 'md') ? html`<span class="lm-chart-box-val" data-pos="md" style="${css({ top: yf(md) + '%' })}">${mdTxt}</span>` : false}
+            ${m.labels && putVal(i, yf(mn), mnTxt, 'lo') ? html`<span class="lm-chart-box-val" data-pos="lo" style="${css({ top: yf(mn) + '%' })}">${mnTxt}</span>` : false}
         </div>`;
     };
     return cartesianFrame(m, [...sc.ticks].reverse(), n, colMark, ctx);
@@ -1704,6 +1760,7 @@ export const rangeChart = (m: Model, ctx: RenderCtx): View => {
 
     // each category gets a full-height mark: a floating bar (column-range) or
     // a transparent hit strip (area-range), both carrying tooltip + value labels
+    const putVal = colLabelPlacer(m, ctx, n);
     const colMark = (i: number): View | false => {
         const p = pts[i];
         if (!p || p.gap || p.extra.length < 2) return false;
@@ -1713,10 +1770,8 @@ export const rangeChart = (m: Model, ctx: RenderCtx): View => {
         const yLo = yf(low);
         const cat = m.categories[i] != null ? String(m.categories[i]) : '';
         const tip = (e: MouseEvent): void => ctx.showTip(e, cat, [{ name: '', value: ctx.fmt(low) + ' – ' + ctx.fmt(high), color }]);
-        const labels = m.labels
-            ? html`<span class="lm-chart-range-val" data-pos="hi" style="${css({ top: yHi + '%' })}">${ctx.fmt(high)}</span>
-                <span class="lm-chart-range-val" data-pos="lo" style="${css({ top: yLo + '%' })}">${ctx.fmt(low)}</span>`
-            : false;
+        const hiTxt = ctx.fmt(high);
+        const loTxt = ctx.fmt(low);
         const mark = dumbbell
             ? html`<div class="lm-chart-dumbbell-link" style="${css({ top: yHi + '%', height: Math.max(0, yLo - yHi) + '%' })}"></div>
                 <span class="lm-chart-dumbbell-dot" data-end="lo" style="${css({ top: yLo + '%' })}"></span>
@@ -1724,7 +1779,8 @@ export const rangeChart = (m: Model, ctx: RenderCtx): View => {
             : area ? false : html`<div class="lm-chart-range-bar" style="${css({ top: yHi + '%', bottom: (100 - yLo) + '%', background: color })}"></div>`;
         return html`<div class="lm-chart-range-mark" onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}">
             ${mark}
-            ${labels}
+            ${m.labels && putVal(i, yHi, hiTxt, 'hi') ? html`<span class="lm-chart-range-val" data-pos="hi" style="${css({ top: yHi + '%' })}">${hiTxt}</span>` : false}
+            ${m.labels && putVal(i, yLo, loTxt, 'lo') ? html`<span class="lm-chart-range-val" data-pos="lo" style="${css({ top: yLo + '%' })}">${loTxt}</span>` : false}
         </div>`;
     };
 
@@ -1761,6 +1817,7 @@ export const lollipopChart = (m: Model, ctx: RenderCtx): View => {
     const range = sc.hi - sc.lo || 1;
     const frac = (v: number): number => (Math.max(sc.lo, Math.min(sc.hi, v)) - sc.lo) / range;
     const basePct = frac(0) * 100;
+    const putVal = colLabelPlacer(m, ctx, n, 0.7);
     const colMark = (i: number): View => {
         const cat = m.categories[i] != null ? String(m.categories[i]) : '';
         return html`<div class="lm-chart-loll">${vis.map((s) => {
@@ -1770,6 +1827,7 @@ export const lollipopChart = (m: Model, ctx: RenderCtx): View => {
             const dim = ctx.hover.value && ctx.hover.value !== s.name ? 'true' : false;
             const tipName = cat ? cat + ' · ' + s.name : s.name;
             const tip = (e: MouseEvent): void => ctx.showTip(e, tipName, [{ name: '', value: ctx.fmt(p.value), color: s.color }]);
+            const txt = ctx.fmt(p.value);
             return html`<div class="lm-chart-loll-slot">
                 <div class="lm-chart-loll-stem" data-dim="${dim}"
                     style="${css({ bottom: Math.min(v, basePct) + '%', height: Math.abs(v - basePct) + '%', background: s.color })}"></div>
@@ -1777,7 +1835,7 @@ export const lollipopChart = (m: Model, ctx: RenderCtx): View => {
                     style="${css({ bottom: v + '%', background: s.color })}"
                     onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}"
                     onclick="${() => ctx.fire({ ...p, color: s.color }, m.series.indexOf(s), i)}">${
-                    m.labels && vis.length === 1 ? html`<span class="lm-chart-loll-val">${ctx.fmt(p.value)}</span>` : false
+                    m.labels && vis.length === 1 && putVal(i, 100 - v, txt, 'hi') ? html`<span class="lm-chart-loll-val">${txt}</span>` : false
                 }</span>
             </div>`;
         })}</div>`;
