@@ -3240,4 +3240,62 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('grouped and stacked bar value labels hide when thinner than the label instead of overlapping or clipping (#15)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() { return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 170 : 240; },
+        });
+        try {
+            h = t(Chart, {
+                type: 'bar', horizontal: true, height: 240, labels: true,
+                categories: Array.from({ length: 13 }, (_, i) => 'Team ' + String.fromCharCode(65 + i)),
+                series: [
+                    { name: 'Current', data: [3050, 2580, 510, 460, 430, 420, 340, 230, 105, 92, 50, 16, 12] },
+                    { name: 'Prior', data: [2210, 1880, 375, 305, 315, 290, 250, 205, 78, 83, 34, 13, 10] },
+                ],
+            });
+            const hVals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(hVals.length).toBeGreaterThanOrEqual(4);
+            expect(hVals.length).toBeLessThan(26);
+            h.unmount();
+
+            h = t(Chart, {
+                type: 'bar', height: 260, labels: true, compact: false, thousands: true,
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                series: [
+                    { name: 'North', data: [4870, 3920, 4150, 4620, 3780, 4410, 3290] },
+                    { name: 'Central', data: [3410, 2890, 3120, 3650, 2940, 3580, 2410] },
+                    { name: 'South', data: [1890, 1420, 1680, 1950, 1240, 1790, 1360] },
+                ],
+            });
+            const vVals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(vVals.length).toBeGreaterThanOrEqual(5);
+            expect(vVals.length).toBeLessThan(21);
+            h.unmount();
+
+            h = t(Chart, {
+                type: 'stackedbar', height: 240, labels: true, compact: false, thousands: true,
+                categories: Array.from({ length: 12 }, (_, i) => 'M' + (i + 1)),
+                series: [
+                    { name: 'Core', data: [4200, 3800, 4100, 3900, 4400, 3700, 4050, 4300, 3600, 4150, 3950, 4500] },
+                    { name: 'Addons', data: [1100, 950, 1200, 880, 1050, 990, 1150, 1020, 910, 1080, 940, 1250] },
+                ],
+            });
+            expect(h.queryAll('.lm-chart-bar .lm-chart-value').length).toBe(0);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });

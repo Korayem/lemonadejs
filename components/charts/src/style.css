@@ -962,6 +962,13 @@
     white-space: nowrap;
 }
 
+.lm-chart-stack:not([data-stacked='true']) .lm-chart-bar[data-orient='h'] .lm-chart-value[data-inside='true'] {
+    left: auto; right: 5px; margin: 0; text-align: right;
+}
+.lm-chart-stack:not([data-stacked='true']) .lm-chart-bar[data-orient='h'][data-neg='true'] .lm-chart-value[data-inside='true'] {
+    left: 5px; right: auto; text-align: left;
+}
+
 /* value tick row under the horizontal plot, offset to align under the bars */
 .lm-chart-xvalues {
     flex: 0 0 auto;
