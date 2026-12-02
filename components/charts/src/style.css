@@ -214,7 +214,7 @@
     top: 0;
     bottom: 0;
     right: 0;
-    width: var(--lm-chart-gutter-r, 40px);
+    width: calc(var(--lm-chart-gutter-r, 40px) - 2px);
     display: flex;
     flex-direction: column;
     justify-content: space-between;
