@@ -489,6 +489,37 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         } else {
             const sc = niceScale(dmin, dmax, scaleTarget);
             lo = sc.lo; hi = sc.hi; ticks = sc.ticks;
+            // Horizontal unstacked bars place value labels past the bar end:
+            // expand auto bounds when measured label text would reach past the plot edge.
+            if (horizontal && !stacked && box && box.plotW > 0) {
+                const hPlotW = Math.max(40, box.plotW - ycatsW - 10);
+                const valSpec = axisFontSpec(m.fonts, null, rootSize, rootFamily, undefined, 0.7, true);
+                const autoBase = Math.max(lo, Math.min(hi, 0));
+                const curRange = hi - lo || 1;
+                let reqLo = dmin;
+                let reqHi = dmax;
+                for (const s of sset) {
+                    if (!showLabels(s, m)) continue;
+                    for (const p of s.points) {
+                        if (p.gap || p.value === 0) continue;
+                        const lw = Math.min(hPlotW * 0.45, Math.ceil(measureTextWidth(fmt(p.value), valSpec.font, valSpec.px)) + 8);
+                        const upF = (p.value - lo) / curRange;
+                        const posF = rev ? 1 - upF : upF;
+                        const growsRight = (p.value >= autoBase) !== rev;
+                        if (growsRight && posF * hPlotW + lw > hPlotW) {
+                            if (!rev) reqHi = Math.max(reqHi, lo + ((p.value - lo) * hPlotW) / (hPlotW - lw));
+                            else reqLo = Math.min(reqLo, hi - ((hi - p.value) * hPlotW) / (hPlotW - lw));
+                        } else if (!growsRight && posF * hPlotW - lw < 0) {
+                            if (!rev) reqLo = Math.min(reqLo, hi - ((hi - p.value) * hPlotW) / (hPlotW - lw));
+                            else reqHi = Math.max(reqHi, lo + ((p.value - lo) * hPlotW) / (hPlotW - lw));
+                        }
+                    }
+                }
+                if (reqHi > hi || reqLo < lo) {
+                    const adj = niceScale(reqLo, reqHi, scaleTarget);
+                    lo = adj.lo; hi = adj.hi; ticks = adj.ticks;
+                }
+            }
         }
         const range = hi - lo || 1;
         const baseV = useLog ? lo : Math.max(lo, Math.min(hi, 0));
@@ -1046,6 +1077,22 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         };
         checkPadR(bottomRow);
         checkPadR(topRow);
+        // Fixed-bound or dual-axis horizontal bars can't always expand hi; reserve right padding if a label still overhangs
+        if (!stacked && hAvail > 0) {
+            const valSpec = axisFontSpec(m.fonts, null, rootSize, rootFamily, undefined, 0.7, true);
+            for (const s of barSeries) {
+                if (!showLabels(s, m)) continue;
+                const sc = scaleOf(s);
+                for (const p of s.points) {
+                    if (p.gap || p.value === 0) continue;
+                    if ((p.value < sc.baseV) !== sc.rev) continue;
+                    const lw = Math.ceil(measureTextWidth(fmt(p.value), valSpec.font, valSpec.px)) + 8;
+                    const cv = Math.max(sc.lo, Math.min(sc.hi, p.value));
+                    const endPx = sc.frac(cv) * hAvail;
+                    if (endPx + lw > hAvail) padR = Math.max(padR, Math.ceil(endPx + lw - hAvail));
+                }
+            }
+        }
         // value tick row of one scale (lo → hi, left to right); the top one
         // is the x2axis (the axis: 'right' series)
         const valueRow = (row: { labels: string[]; mask: boolean[] }, top: boolean): View => html`<div class="lm-chart-xvalues"
