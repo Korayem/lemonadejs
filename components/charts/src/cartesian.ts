@@ -237,6 +237,7 @@ interface LineObstacles {
     placedLabels: ObsBox[];
     colsW: number;
     plotH: number;
+    topClearance: number;
     barW: number;
     barCx: (col: number, slot: number) => number;
     valFont: string;
@@ -271,7 +272,7 @@ const hitsObstacles = (
     box: ObsBox,
     col: number,
     slot: number,
-    checkLines = true,
+    checkSegs = true,
 ): boolean => {
     for (const bar of obs.bars) {
         if ((bar.col !== col || bar.slot !== slot) && boxHits(box, bar, 1)) return true;
@@ -279,10 +280,11 @@ const hitsObstacles = (
     for (const lbl of obs.placedLabels) {
         if (boxHits(box, lbl, 1)) return true;
     }
-    if (checkLines) {
-        for (const b of obs.boxes) {
-            if (boxHits(box, b)) return true;
-        }
+    // Line markers and line value labels are values — never cover them even with a backed pill.
+    for (const b of obs.boxes) {
+        if (boxHits(box, b)) return true;
+    }
+    if (checkSegs) {
         for (const s of obs.segs) {
             if (segHitsBox(s, box)) return true;
         }
@@ -300,8 +302,10 @@ interface ComboLabelPlacement {
 /**
  * Choose a clear, readable placement for an unstacked vertical bar's value
  * label in a combo chart. Only moves inside the bar when the text fits both
- * height AND width; otherwise raises/lowers clear of lines, sibling bars and
- * other labels, or adds opaque surface backing over the crossing line.
+ * height AND width; otherwise steps away from the bar (using reserved top
+ * clearance for positive bars) without ever covering another bar, another
+ * label, or a line marker. Falls back to the upstream unbacked position if no
+ * clear slot exists.
  */
 const placeComboBarLabel = (
     obs: LineObstacles,
@@ -316,80 +320,57 @@ const placeComboBarLabel = (
     const barCx = obs.barCx(col, slot);
     const lw = measureTextWidth(labelText, obs.valFont, obs.valPx);
     const lh = Math.ceil(obs.valPx * 1.25);
-    const xL = barCx - lw / 2 - 2;
-    const xR = barCx + lw / 2 + 2;
-    const barH = barBot - barTop;
-
+    const xL = barCx - lw / 2;
+    const xR = barCx + lw / 2;
+    const boxAt = (y: number): ObsBox => ({ l: xL, t: y, r: xR, b: y + lh });
+    const dir = neg ? 1 : -1;
     const defT = neg ? barBot + 3 : barTop - 3 - lh;
-    const defB = defT + lh;
-    const defBox: ObsBox = { l: xL, t: defT, r: xR, b: defB };
-    const defInBounds = !neg || defB <= obs.plotH;
-    if (defInBounds && !hitsObstacles(obs, defBox, col, slot, true)) {
-        obs.placedLabels.push(defBox);
-        // Narrow bars with wide labels need shrink-to-fit centering so CSS
-        // left:-12px/right:-12px does not push text off-center
-        if (lw > obs.barW + 20) return { inside: false, backed: false, reloc: true, style: {} };
-        return null;
+    const minY = -obs.topClearance + 2;
+    const inOutside = (y: number): boolean => (neg ? y + lh <= obs.plotH : y >= minY);
+    const outsideStyle = (y: number): Record<string, string | number> => (
+        y === defT ? {} : neg ? { marginTop: Math.ceil(y - barBot) + 'px' } : { marginBottom: Math.ceil(barTop - (y + lh)) + 'px' }
+    );
+    const fallback = (): ComboLabelPlacement | null => (
+        lw > obs.barW + 20 ? { inside: false, backed: false, reloc: true, style: {} } : null
+    );
+    const commit = (box: ObsBox, placement: ComboLabelPlacement | null): ComboLabelPlacement | null => {
+        obs.placedLabels.push(box);
+        return placement;
+    };
+
+    // 0. Default position outside the bar
+    const defBox = boxAt(defT);
+    if (inOutside(defT) && !hitsObstacles(obs, defBox, col, slot, true)) {
+        return commit(defBox, fallback());
     }
 
-    const insideColor = textOn(barColor);
-    const fitsInside = barH >= lh + 6 && lw + 4 <= obs.barW;
-    if (!neg) {
-        // 1. Inside bar only when text fits BOTH bar height and bar width
-        if (fitsInside) {
-            for (let y = barTop + 4; y + lh <= barBot - 2; y += 4) {
-                const cand: ObsBox = { l: xL, t: y, r: xR, b: y + lh };
-                if (!hitsObstacles(obs, cand, col, slot, true)) {
-                    obs.placedLabels.push(cand);
-                    return { inside: true, backed: false, reloc: false, style: { top: Math.round(y - barTop) + 'px', color: insideColor } };
-                }
-            }
-        }
-        // 2. Further above bar (clear of lines, sibling bars, and placed labels)
-        for (let y = defT - 4; y >= 0; y -= 4) {
-            const cand: ObsBox = { l: xL, t: y, r: xR, b: y + lh };
+    // 1. Inside bar only when text fits BOTH bar height and bar width
+    if (barBot - barTop >= lh + 6 && lw + 4 <= obs.barW) {
+        const start = neg ? barBot - 4 - lh : barTop + 4;
+        for (let y = start; neg ? y >= barTop + 2 : y + lh <= barBot - 2; y += -dir * 4) {
+            const cand = boxAt(y);
             if (!hitsObstacles(obs, cand, col, slot, true)) {
-                obs.placedLabels.push(cand);
-                return { inside: false, backed: false, reloc: true, style: { marginBottom: Math.ceil(barTop - (y + lh)) + 'px' } };
-            }
-        }
-        // 3. Fallback: opaque surface backing over the line, clear of sibling bars/labels
-        for (let y = defT; y >= 0; y -= 4) {
-            const cand: ObsBox = { l: xL, t: y, r: xR, b: y + lh };
-            if (!hitsObstacles(obs, cand, col, slot, false)) {
-                obs.placedLabels.push(cand);
-                const style: Record<string, string | number> = y === defT ? {} : { marginBottom: Math.ceil(barTop - (y + lh)) + 'px' };
-                return { inside: false, backed: true, reloc: false, style };
-            }
-        }
-    } else {
-        if (fitsInside) {
-            for (let y = barBot - 4 - lh; y >= barTop + 2; y -= 4) {
-                const cand: ObsBox = { l: xL, t: y, r: xR, b: y + lh };
-                if (!hitsObstacles(obs, cand, col, slot, true)) {
-                    obs.placedLabels.push(cand);
-                    return { inside: true, backed: false, reloc: false, style: { top: Math.round(y - barTop) + 'px', color: insideColor } };
-                }
-            }
-        }
-        for (let y = defT + 4; y + lh <= obs.plotH; y += 4) {
-            const cand: ObsBox = { l: xL, t: y, r: xR, b: y + lh };
-            if (!hitsObstacles(obs, cand, col, slot, true)) {
-                obs.placedLabels.push(cand);
-                return { inside: false, backed: false, reloc: true, style: { marginTop: Math.ceil(y - barBot) + 'px' } };
-            }
-        }
-        for (let y = Math.min(defT, obs.plotH - lh); y >= barBot + 2; y -= 4) {
-            const cand: ObsBox = { l: xL, t: y, r: xR, b: y + lh };
-            if (!hitsObstacles(obs, cand, col, slot, false)) {
-                obs.placedLabels.push(cand);
-                const style: Record<string, string | number> = y === defT ? {} : { marginTop: Math.ceil(y - barBot) + 'px' };
-                return { inside: false, backed: true, reloc: false, style };
+                return commit(cand, { inside: true, backed: false, reloc: false, style: { top: Math.round(y - barTop) + 'px', color: textOn(barColor) } });
             }
         }
     }
-    obs.placedLabels.push(defBox);
-    return { inside: false, backed: true, reloc: false, style: {} };
+
+    // 2. Step away from the bar: first clear of everything (including the line
+    //    path), then clear of all hard obstacles (bars, labels, line markers)
+    //    with opaque surface backing over the line path only.
+    for (const checkSegs of [true, false]) {
+        const start = checkSegs ? defT + dir * 2 : defT;
+        for (let y = start; inOutside(y); y += dir * 2) {
+            const cand = boxAt(y);
+            if (!hitsObstacles(obs, cand, col, slot, checkSegs)) {
+                return commit(cand, { inside: false, backed: !checkSegs, reloc: checkSegs, style: outsideStyle(y) });
+            }
+        }
+    }
+
+    // 3. No clear slot inside bounds: keep upstream unbacked position rather
+    //    than painting an opaque pill over another value.
+    return commit(defBox, fallback());
 };
 
 /** A value label pinned above one point, placed in % like the markers
@@ -851,7 +832,9 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
             }
             if (run.length) pushRun(run, ls, pad);
         }
-        return { segs, boxes, bars: barRects, placedLabels: [], colsW, plotH, barW, barCx, valFont: valSpec.font, valPx: valSpec.px };
+        const hasTopHeader = !!(m.title || m.subtitle) && m.titleposition !== 'bottom';
+        const topClearance = hasTopHeader ? 22 : 16;
+        return { segs, boxes, bars: barRects, placedLabels: [], colsW, plotH, topClearance, barW, barCx, valFont: valSpec.font, valPx: valSpec.px };
     })();
 
     const column = (i: number): View => {

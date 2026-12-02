@@ -36,9 +36,16 @@ const checkComboLineHits = (root: HTMLElement): { ok: boolean; detail: Record<st
     const markers = [...root.querySelectorAll('.lm-chart-marker')] as HTMLElement[];
     const hits: Array<{ label: string; kind: string }> = [];
     for (const lbl of labels) {
-        const r = lbl.getBoundingClientRect();
-        if (!r.width || !r.height) continue;
         const backed = lbl.getAttribute('data-backed') === 'true';
+        // Backed pills paint their element box; unbacked labels paint only their text glyphs
+        // (default .lm-chart-value has transparent left:-12px/right:-12px wings).
+        let r = lbl.getBoundingClientRect();
+        if (!backed && lbl.firstChild) {
+            const range = document.createRange();
+            range.selectNodeContents(lbl);
+            r = range.getBoundingClientRect();
+        }
+        if (!r.width || !r.height) continue;
         if (!backed) {
             for (const p of paths) {
                 const total = p.getTotalLength();
@@ -57,13 +64,14 @@ const checkComboLineHits = (root: HTMLElement): { ok: boolean; detail: Record<st
                 }
                 if (hit) hits.push({ label: lbl.textContent?.trim() || '', kind: 'line' });
             }
-            for (const mk of markers) {
-                const mr = mk.getBoundingClientRect();
-                const ox = Math.min(r.right, mr.right) - Math.max(r.left, mr.left);
-                const oy = Math.min(r.bottom, mr.bottom) - Math.max(r.top, mr.top);
-                if (ox > 0.5 && oy > 0.5) {
-                    hits.push({ label: lbl.textContent?.trim() || '', kind: 'marker' });
-                }
+        }
+        // Line markers are values: NEVER exempt backed labels from the marker hit check
+        for (const mk of markers) {
+            const mr = mk.getBoundingClientRect();
+            const ox = Math.min(r.right, mr.right) - Math.max(r.left, mr.left);
+            const oy = Math.min(r.bottom, mr.bottom) - Math.max(r.top, mr.top);
+            if (ox > 0.5 && oy > 0.5) {
+                hits.push({ label: lbl.textContent?.trim() || '', kind: 'marker' });
             }
         }
     }
@@ -251,6 +259,30 @@ const CASES: CaseDef[] = [
                 { name: 'Plan', type: 'bar', labels: true, data: [80, 92, 74, 88, 84, 78] },
                 { name: 'Actual', type: 'bar', labels: true, data: [84, 88, 80, 92, 82, 85] },
                 { name: 'Goal', type: 'line', labels: false, data: [86, 90, 78, 90, 86, 82] },
+            ] as ChartSeries[]}" />`,
+        extra: checkComboLineHits,
+    },
+    {
+        id: 'issue-4-tall-grouped',
+        label: '#4 tall grouped bars near axis top (96 & 95) + crossing line',
+        render: () => html`<${Chart} type="bar" animate="${false}" height="${260}"
+            categories="${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']}"
+            series="${[
+                { name: 'Plan', type: 'bar', labels: true, data: [96, 82, 74, 88, 84, 78] },
+                { name: 'Actual', type: 'bar', labels: true, data: [95, 86, 80, 92, 82, 85] },
+                { name: 'Goal', type: 'line', labels: false, data: [92, 85, 78, 90, 86, 82] },
+            ] as ChartSeries[]}" />`,
+        extra: checkComboLineHits,
+    },
+    {
+        id: 'issue-4-neg',
+        label: '#4 negative bars with crossing line',
+        render: () => html`<${Chart} type="bar" animate="${false}" height="${260}"
+            categories="${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']}"
+            valueprefix="$" compact="${false}" decimals="${2}" ymin="${-600}" ymax="${200}"
+            series="${[
+                { name: 'Net', type: 'bar', labels: true, data: [-320, -280, -350, -240, -300, -260] },
+                { name: 'Target', type: 'line', labels: false, data: [-340, -300, -370, -260, -320, -280] },
             ] as ChartSeries[]}" />`,
         extra: checkComboLineHits,
     },

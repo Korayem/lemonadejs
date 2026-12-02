@@ -3022,4 +3022,90 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('combo bar-label fallback never covers sibling labels, bars or line markers on tall positive or negative bars (#4)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 200 : 260;
+            },
+        });
+        try {
+            // 1. Tall grouped bars near the top (96 & 95 on 0..100) with a crossing line:
+            //    must NOT paint an opaque data-backed pill over the neighbouring label.
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                series: [
+                    { name: 'Plan', type: 'bar', labels: true, data: [96, 82, 74, 88, 84, 78, 90] },
+                    { name: 'Actual', type: 'bar', labels: true, data: [95, 86, 80, 92, 82, 85, 91] },
+                    { name: 'Goal', type: 'line', labels: false, data: [92, 85, 78, 90, 86, 82, 92] },
+                ],
+            });
+            const monVals = h.queryAll('.lm-chart-col')[0].querySelectorAll('.lm-chart-value');
+            expect(monVals.length).toBe(2);
+            // Actual (95) sits next to Plan (96) near plot top -> must never paint a backed pill over Plan
+            expect(monVals[1].getAttribute('data-backed')).toBeNull();
+            h.unmount();
+
+            // 2. Negative bars with wide formatted labels crossed by a line right below the bar:
+            //    must step AWAY from the negative bar (margin-top > 3px), not back toward it.
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                ymin: -600,
+                ymax: 200,
+                series: [
+                    { name: 'Net', type: 'bar', labels: true, data: [-320, -280, -350, -240, -300, -260, -310] },
+                    { name: 'Target', type: 'line', labels: false, data: [-340, -300, -370, -260, -320, -280, -330] },
+                ],
+            });
+            const negVals = h.queryAll('.lm-chart-bar[data-neg="true"] .lm-chart-value');
+            expect(negVals.length).toBe(7);
+            expect(negVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
+            // Must step downward past the crossing line/marker (margin-top > 10px)
+            const movedDown = negVals.filter((v) => {
+                const m = styleN(v).match(/margin-top:(\d+)px/);
+                return m != null && Number(m[1]) > 10;
+            });
+            expect(movedDown.length).toBeGreaterThanOrEqual(4);
+            h.unmount();
+
+            // 3. Wide label next to a line marker (Wed: bar 760.50, marker at 790):
+            //    must move clear ABOVE the marker rather than backing on top of it at defT.
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                series: [
+                    { name: 'Spend', type: 'bar', labels: true, data: [904.37, 887.15, 760.5, 910, 820.25, 845.1, 790] },
+                    { name: 'Budget', type: 'line', labels: false, data: [915, 895, 790, 900, 835, 860, 805] },
+                ],
+            });
+            const wedVal = h.queryAll('.lm-chart-col')[2].querySelector('.lm-chart-value')!;
+            const wedMb = styleN(wedVal).match(/margin-bottom:(\d+)px/);
+            // Marker sits ~6px above barTop (plus 7.5px radius -> ~13.5px above barTop),
+            // so clearing the marker requires margin-bottom >= 14px (not defT's default 3px)
+            expect(wedMb).not.toBeNull();
+            expect(Number(wedMb![1])).toBeGreaterThanOrEqual(14);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });
