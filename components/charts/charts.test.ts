@@ -5,7 +5,7 @@
  * pixel geometry would be a Chrome probe, but heights and slice counts are
  * deterministic and jsdom-checkable.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { store } from 'lemonadejs';
 import { render as t, verify } from 'lemonadejs/test';
 import Chart, { type ChartSeries } from '@lemonadejs/charts';
@@ -2492,5 +2492,620 @@ describe('components/charts — series options, trendlines and axes', () => {
         h.unmount();
         h = t(Chart, { type: 'radar', categories: ['A', 'B', 'C'], series: [{ data: [1, 2, 3], type: 'line' }] });
         expect(h.query('.lm-chart-radar-area')!.getAttribute('data-nofill')).toBe('true');
+    });
+
+    it('value-axis gutter widens from measured tick text even without yaxis.font.size (#2)', () => {
+        // jsdom has no 2D canvas: stub measureText to return 8.5px per character
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 8.5 }),
+        } as unknown as CanvasRenderingContext2D);
+        try {
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Q1', 'Q2'],
+                series: [{ name: 'Revenue', data: [41000.5, 64000.25] }],
+                valueprefix: 'USD ',
+                compact: false,
+                thousands: true,
+                decimals: 1,
+                yaxis: { title: 'Revenue' },
+            });
+            const st = styleN(h.query('.lm-chart-plotblock')!);
+            const m = st.match(/--lm-chart-gutter:(\d+)px/);
+            expect(m).not.toBeNull();
+            // 'USD 80,000.0' (12 chars * 8.5 = 102px) + 12px padding = 114px
+            expect(Number(m![1])).toBeGreaterThanOrEqual(112);
+            h.unmount();
+
+            // secondary right axis widens --lm-chart-gutter-r from measured right ticks too
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Q1', 'Q2'],
+                series: [
+                    { name: 'Units', type: 'bar', data: [10, 20] },
+                    { name: 'Revenue', type: 'line', axis: 'right', data: [41000.5, 64000.25] },
+                ],
+                valueprefix: 'USD ',
+                compact: false,
+                thousands: true,
+                decimals: 1,
+            });
+            const st2 = styleN(h.query('.lm-chart-plotblock')!);
+            const mr = st2.match(/--lm-chart-gutter-r:(\d+)px/);
+            expect(mr).not.toBeNull();
+            expect(Number(mr![1])).toBeGreaterThanOrEqual(112);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('horizontal bars measure --lm-ycats-w beyond 150px when wide enough and keep ytitle outside plotcol (#3)', () => {
+        // jsdom has no layout or 2D canvas: stub clientWidth=640 and measureText=7px/char
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 640 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 240 });
+        try {
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                categories: ['A fairly long category name number one', 'Short item'],
+                series: [{ name: 'Score', data: [480, 110] }],
+                yaxis: { title: 'Category' },
+            });
+            const pb = h.query('.lm-chart-plotblock')!;
+            const m = styleN(pb).match(/--lm-ycats-w:(\d+)px/);
+            expect(m).not.toBeNull();
+            // 38 chars * 7 = 266px + 12px = 278px, capped at 42% of 640 (~268px), well above the old 150px cap
+            expect(Number(m![1])).toBeGreaterThan(200);
+            // ytitle sits outside .lm-chart-plotcol so xvalues and harea share the exact same left edge
+            const plotcol = h.query('.lm-chart-plotcol');
+            expect(plotcol).not.toBeNull();
+            expect(plotcol!.querySelector('.lm-chart-ytitle')).toBeNull();
+            expect(plotcol!.querySelector('.lm-chart-xvalues')).not.toBeNull();
+            expect(plotcol!.querySelector('.lm-chart-harea')).not.toBeNull();
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('value-axis ticks thin to fit short plot height and narrow horizontal plot width (#5)', () => {
+        // jsdom has no layout or 2D canvas: stub a short 120px chart (plot height ~72px)
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 8 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 72 : 120;
+            },
+        });
+        try {
+            h = t(Chart, {
+                type: 'line',
+                height: 120,
+                legend: false,
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+                series: [{ name: 'Metric', data: [42000, 51000, 47000, 63000, 58000, 68000] }],
+            });
+            const ticks = h.queryAll('.lm-chart-tick').map((e) => e.textContent);
+            // Previously drew 7 ticks (70k..40k) 12px apart; must thin to <= 4 readable ticks
+            expect(ticks.length).toBeGreaterThanOrEqual(2);
+            expect(ticks.length).toBeLessThanOrEqual(4);
+            h.unmount();
+
+            // Also thins horizontal value-axis ticks when wide labels would collide at 390px
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                categories: ['A', 'B'],
+                series: [{ name: 'Total', data: [904.37, 12.40] }],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+            });
+            const shownX = h.queryAll('.lm-chart-xval span').map((e) => e.textContent);
+            // Each tick like '$1000.00' is 64px wide; at ~320px plot width at most 4 fit without colliding
+            expect(shownX.length).toBeGreaterThanOrEqual(2);
+            expect(shownX.length).toBeLessThanOrEqual(4);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('category labels wrap or angle instead of truncating when measured widths exceed slot width (#6)', () => {
+        // jsdom has no layout or 2D canvas: stub 390px wide container and 7px/char
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 240 });
+        try {
+            // 7 multi-word date labels ('2 Mar 2030' = 70px > ~48px slot) -> wraps cleanly on spaces
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['2 Mar 2030', '3 Mar 2030', '4 Mar 2030', '5 Mar 2030', '6 Mar 2030', '7 Mar 2030', '8 Mar 2030'],
+                series: [{ name: 'Visits', data: [10, 20, 15, 25, 18, 30, 22] }],
+            });
+            const xDates = h.query('.lm-chart-xaxis')!;
+            expect(xDates.getAttribute('data-wrap') === 'true' || xDates.getAttribute('data-rotate') === 'true').toBe(true);
+            expect(h.queryAll('.lm-chart-cat-label').map((e) => e.textContent)).toEqual([
+                '2 Mar 2030', '3 Mar 2030', '4 Mar 2030', '5 Mar 2030', '6 Mar 2030', '7 Mar 2030', '8 Mar 2030',
+            ]);
+            h.unmount();
+
+            // 7 single-word long labels ('Wednesday' = 63px > ~48px slot, cannot wrap on spaces) -> angles
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+                series: [{ name: 'Orders', data: [10, 20, 15, 25, 18, 30, 22] }],
+            });
+            const xDays = h.query('.lm-chart-xaxis')!;
+            expect(xDays.getAttribute('data-rotate')).toBe('true');
+            expect(h.queryAll('.lm-chart-cat-label').filter((e) => e.textContent).length).toBe(7);
+            h.unmount();
+
+            // 24 categories at 390px (slot ~14px) -> angles AND steps so labels don't collide
+            const many = Array.from({ length: 24 }, (_, i) => `Day ${i + 1}`);
+            h = t(Chart, {
+                type: 'bar',
+                categories: many,
+                series: [{ name: 'Hits', data: many.map((_, i) => i + 1) }],
+            });
+            const xMany = h.query('.lm-chart-xaxis')!;
+            expect(xMany.getAttribute('data-rotate')).toBe('true');
+            const shown = h.queryAll('.lm-chart-cat-label').filter((e) => e.textContent);
+            expect(shown.length).toBeLessThan(24);
+            expect(shown.length).toBeGreaterThanOrEqual(6);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('horizontal bars expand the value scale to leave room past the longest bar for its value label (#8)', () => {
+        // jsdom has no layout or 2D canvas: stub 390px wide container and 7.5px/char
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7.5 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 220 });
+        try {
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                categories: ['Alpha', 'Beta', 'Gamma', 'Delta'],
+                series: [{ name: 'Total', data: [904.37, 887.15, 861.90, 12.40] }],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                labels: true,
+            });
+            const bars = h.queryAll('.lm-chart-bar');
+            const topBarW = parseFloat(styleN(bars[0]).match(/width:([\d.]+)%/)![1]);
+            // Previously hi=1000 put 904.37 at 90.4%, leaving ~30px for a ~53px '$904.37' label.
+            // With headroom on the scale (hi >= 1200), the longest bar stays <= 80% of the plot width.
+            expect(topBarW).toBeLessThanOrEqual(80);
+            h.unmount();
+
+            // When labels are off, the scale is NOT inflated
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                categories: ['Alpha', 'Beta'],
+                series: [{ name: 'Total', data: [904.37, 12.40] }],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                labels: false,
+            });
+            const barsNoLabel = h.queryAll('.lm-chart-bar');
+            const topBarNoLabelW = parseFloat(styleN(barsNoLabel[0]).match(/width:([\d.]+)%/)![1]);
+            expect(topBarNoLabelW).toBeCloseTo(90.437, 1);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('combo chart moves bar value labels clear of a crossing line series while leaving clear labels in place (#4)', () => {
+        // jsdom has no layout or 2D canvas: stub 390x260 container (plot ~200px tall) and 7px/char
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 200 : 260;
+            },
+        });
+        try {
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                series: [
+                    { name: 'Actual', type: 'bar', labels: true, data: [82, 95, 78, 102, 88, 91, 74] },
+                    { name: 'Target', type: 'line', dashed: true, labels: false, data: [88, 92, 84, 96, 90, 94, 80] },
+                ],
+            });
+            const vals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(vals.length).toBe(7);
+            // Mon (82 vs line 88) and Wed (78 vs line 84) collide above the bar -> relocated inside/clear
+            expect(vals[0].getAttribute('data-inside') === 'true' || styleN(vals[0]).includes('margin-bottom')).toBe(true);
+            expect(vals[2].getAttribute('data-inside') === 'true' || styleN(vals[2]).includes('margin-bottom')).toBe(true);
+            // Thu (102 vs line 96) is already clear above the bar -> stays in its default position
+            expect(vals[3].getAttribute('data-inside')).toBeNull();
+            expect(vals[3].getAttribute('style')).toBeNull();
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('tick thinning keeps both axis ends, keeps zero on signed data, and preserves upstream scale domain (#5)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 8 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 75 : 150;
+            },
+        });
+        try {
+            // 1. Short 150px line chart with values 36..54 keeps upstream domain 35..55,
+            //    all 5 gridlines, and middle tick 45 (3 labels: 55, 45, 35)
+            h = t(Chart, {
+                type: 'line',
+                height: 150,
+                legend: false,
+                categories: ['A', 'B', 'C', 'D'],
+                series: [{ name: 'Trend', data: [36, 44, 48, 54] }],
+            });
+            const gridlines = h.queryAll('.lm-chart-grid .lm-chart-gridline');
+            const yTicks = h.queryAll('.lm-chart-tick').map((e) => e.textContent);
+            expect(gridlines.length).toBe(5);
+            expect(yTicks).toEqual(['55', '45', '35']);
+            h.unmount();
+
+            // 2. Even tick count (6 ticks: $0..$1000) keeps BOTH axis ends ($0.00 and $1000.00) when thinned
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                categories: ['A', 'B'],
+                series: [{ name: 'Total', data: [904.37, 12.40] }],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                labels: false,
+            });
+            const xTicks = h.queryAll('.lm-chart-xval span').map((e) => e.textContent);
+            expect(xTicks[0]).toBe('$0.00');
+            expect(xTicks[xTicks.length - 1]).toBe('$1000.00');
+            h.unmount();
+
+            // 3. Signed data keeps both axis ends AND 0 when thinned on a short plot
+            Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+                configurable: true,
+                get() {
+                    return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 68 : 110;
+                },
+            });
+            h = t(Chart, {
+                type: 'bar',
+                height: 110,
+                legend: false,
+                categories: ['A', 'B'],
+                series: [{ name: 'Delta', data: [-40, 60] }],
+            });
+            const signedTicks = h.queryAll('.lm-chart-tick').map((e) => e.textContent);
+            expect(signedTicks[0]).toBe('60');
+            expect(signedTicks[signedTicks.length - 1]).toBe('-40');
+            expect(signedTicks).toContain('0');
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('rotated category overhang checks every shown label, not just the first (#6)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 240 });
+        try {
+            // Short first label ('Q1', 14px) followed by a very long second label (25 chars * 7 = 175px)
+            // With 7 columns in ~336px, slotW ~48px -> anchorX[1] ~72px; rotated 35deg left extent is
+            // 175 * cos(35deg) - 72 = ~71px (+4 = 76px) which exceeds the 44px default gutter.
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Q1', 'Very Long Category Label!', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7'],
+                series: [{ name: 'Count', data: [10, 20, 15, 25, 18, 30, 22] }],
+            });
+            const pb = h.query('.lm-chart-plotblock')!;
+            const m = styleN(pb).match(/--lm-chart-gutter:(\d+)px/);
+            expect(m).not.toBeNull();
+            expect(Number(m![1])).toBeGreaterThan(60);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('negative labelrotation hangs labels below the x-axis identically to positive (#11)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 240 });
+        try {
+            const cfg = {
+                type: 'bar' as const,
+                categories: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+                series: [{ name: 'Orders', data: [10, 20, 15, 25, 18, 30, 22] }],
+            };
+            h = t(Chart, { ...cfg, labelrotation: 45 });
+            const posAxisStyle = styleN(h.query('.lm-chart-xaxis')!);
+            const posPlotStyle = styleN(h.query('.lm-chart-plotblock')!);
+            h.unmount();
+
+            h = t(Chart, { ...cfg, labelrotation: -45 });
+            const negAxisStyle = styleN(h.query('.lm-chart-xaxis')!);
+            const negPlotStyle = styleN(h.query('.lm-chart-plotblock')!);
+            expect(negAxisStyle).toContain('--lm-cat-angle:-45deg');
+            expect(negAxisStyle).toBe(posAxisStyle);
+            expect(negPlotStyle).toBe(posPlotStyle);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('combo bar labels never move inside bars narrower than the label text, including grouped combos (#4)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 200 : 260;
+            },
+        });
+        try {
+            // 1. Wide formatted labels ('$904.37' ~49px) on narrow bars (~23px) at 390px with a crossing line
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                series: [
+                    { name: 'Spend', type: 'bar', labels: true, data: [904.37, 887.15, 760.5, 910, 820.25, 845.1, 790] },
+                    { name: 'Budget', type: 'line', labels: false, data: [915, 895, 790, 900, 835, 860, 805] },
+                ],
+            });
+            const wideVals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(wideVals.length).toBe(7);
+            // None may go inside a bar narrower than its text
+            expect(wideVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
+            // Colliding labels must be raised or surface-backed so they stay readable
+            expect(wideVals.some((v) => v.getAttribute('data-backed') === 'true' || styleN(v).includes('margin-bottom'))).toBe(true);
+            h.unmount();
+
+            // 2. Grouped combo (2 bar series + crossing line) at 390px: bars are ~10px wide
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+                series: [
+                    { name: 'Plan', type: 'bar', labels: true, data: [80, 92, 74, 88, 84, 78] },
+                    { name: 'Actual', type: 'bar', labels: true, data: [84, 88, 80, 92, 82, 85] },
+                    { name: 'Goal', type: 'line', labels: false, data: [86, 90, 78, 90, 86, 82] },
+                ],
+            });
+            const grpVals = h.queryAll('.lm-chart-bar .lm-chart-value');
+            expect(grpVals.length).toBe(12);
+            expect(grpVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
+            expect(grpVals.some((v) => v.getAttribute('data-backed') === 'true' || styleN(v).includes('margin-bottom'))).toBe(true);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('syncMetrics re-measures plot height after rotated categories shrink the plot (#4, #5, #6)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                const el = this as HTMLElement;
+                if (el.classList?.contains('lm-chart-plot')) {
+                    // Simulate flex shrinkage once category labels rotate below the plot
+                    const root = el.closest('.lm-chart');
+                    const rotated = root?.querySelector('.lm-chart-xaxis[data-rotate="true"]');
+                    return rotated ? 52 : 112;
+                }
+                return 150;
+            },
+        });
+        try {
+            h = t(Chart, {
+                type: 'bar',
+                height: 150,
+                legend: false,
+                categories: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+                series: [
+                    { name: 'Orders', type: 'bar', data: [42, 51, 47, 63, 58, 68, 55] },
+                    { name: 'Avg', type: 'line', data: [50, 52, 54, 56, 58, 60, 62] },
+                ],
+            });
+            // Rotation activates on pass 1, shrinking .lm-chart-plot from 112px to 52px;
+            // pass 2 must re-read 52px so ticks thin to <= 3 labels (112px would keep 5)
+            expect(h.query('.lm-chart-xaxis')!.getAttribute('data-rotate')).toBe('true');
+            const yTicks = h.queryAll('.lm-chart-tick').map((e) => e.textContent);
+            expect(yTicks.length).toBeLessThanOrEqual(3);
+            expect(yTicks[0]).toBe('80');
+            expect(yTicks[yTicks.length - 1]).toBe('0');
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
+
+    it('combo bar-label fallback never covers sibling labels, bars or line markers on tall positive or negative bars (#4)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 200 : 260;
+            },
+        });
+        try {
+            // 1. Tall grouped bars near the top (96 & 95 on 0..100) with a crossing line:
+            //    must NOT paint an opaque data-backed pill over the neighbouring label.
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                series: [
+                    { name: 'Plan', type: 'bar', labels: true, data: [96, 82, 74, 88, 84, 78, 90] },
+                    { name: 'Actual', type: 'bar', labels: true, data: [95, 86, 80, 92, 82, 85, 91] },
+                    { name: 'Goal', type: 'line', labels: false, data: [92, 85, 78, 90, 86, 82, 92] },
+                ],
+            });
+            const monVals = h.queryAll('.lm-chart-col')[0].querySelectorAll('.lm-chart-value');
+            expect(monVals.length).toBe(2);
+            // Actual (95) sits next to Plan (96) near plot top -> must never paint a backed pill over Plan
+            expect(monVals[1].getAttribute('data-backed')).toBeNull();
+            h.unmount();
+
+            // 2. Negative bars with wide formatted labels crossed by a line right below the bar:
+            //    must step AWAY from the negative bar (margin-top > 3px), not back toward it.
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                ymin: -600,
+                ymax: 200,
+                series: [
+                    { name: 'Net', type: 'bar', labels: true, data: [-320, -280, -350, -240, -300, -260, -310] },
+                    { name: 'Target', type: 'line', labels: false, data: [-340, -300, -370, -260, -320, -280, -330] },
+                ],
+            });
+            const negVals = h.queryAll('.lm-chart-bar[data-neg="true"] .lm-chart-value');
+            expect(negVals.length).toBe(7);
+            expect(negVals.every((v) => v.getAttribute('data-inside') !== 'true')).toBe(true);
+            // Must step downward past the crossing line/marker (margin-top > 10px)
+            const movedDown = negVals.filter((v) => {
+                const m = styleN(v).match(/margin-top:(\d+)px/);
+                return m != null && Number(m[1]) > 10;
+            });
+            expect(movedDown.length).toBeGreaterThanOrEqual(4);
+            h.unmount();
+
+            // 3. Wide label next to a line marker (Wed: bar 760.50, marker at 790):
+            //    must move clear ABOVE the marker rather than backing on top of it at defT.
+            h = t(Chart, {
+                type: 'bar',
+                categories: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                valueprefix: '$',
+                compact: false,
+                decimals: 2,
+                series: [
+                    { name: 'Spend', type: 'bar', labels: true, data: [904.37, 887.15, 760.5, 910, 820.25, 845.1, 790] },
+                    { name: 'Budget', type: 'line', labels: false, data: [915, 895, 790, 900, 835, 860, 805] },
+                ],
+            });
+            const wedVal = h.queryAll('.lm-chart-col')[2].querySelector('.lm-chart-value')!;
+            const wedMb = styleN(wedVal).match(/margin-bottom:(\d+)px/);
+            // Marker sits ~6px above barTop (plus 7.5px radius -> ~13.5px above barTop),
+            // so clearing the marker requires margin-bottom >= 14px (not defT's default 3px)
+            expect(wedMb).not.toBeNull();
+            expect(Number(wedMb![1])).toBeGreaterThanOrEqual(14);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
     });
 });
