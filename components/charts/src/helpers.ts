@@ -397,6 +397,38 @@ export const measureMaxWidth = (labels: string[], font: string, fallbackPx: numb
     return max;
 };
 
+/**
+ * Pick which evenly-spaced tick labels fit inside `availPx` with at least
+ * `minGap` px between adjacent labels. Keeps a uniform stride so gridlines
+ * stay aligned; returns all `true` when `availPx <= 0` (unmeasured jsdom).
+ */
+export const thinTickMask = (sizes: number[], availPx: number, minGap: number): boolean[] => {
+    const m = sizes.length;
+    if (m <= 2 || availPx <= 0) return sizes.map(() => true);
+    const stepPx = availPx / (m - 1);
+    let stride = 1;
+    while (stride < m - 1) {
+        let ok = true;
+        for (let i = 0; i + stride < m; i += stride) {
+            if (stride * stepPx < (sizes[i] + sizes[i + stride]) / 2 + minGap) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) break;
+        stride++;
+    }
+    const mask = sizes.map((_, i) => i % stride === 0);
+    let last = 0;
+    for (let i = m - 1; i >= 0; i--) {
+        if (mask[i]) { last = i; break; }
+    }
+    if (!mask[m - 1] && (m - 1 - last) * stepPx >= (sizes[last] + sizes[m - 1]) / 2 + minGap) {
+        mask[m - 1] = true;
+    }
+    return mask;
+};
+
 /** A full annulus at arbitrary radii via even-odd fill of two circles. */
 export const annulus = (rOut: number, rIn: number): string =>
     `M 50 ${f(50 - rOut)} A ${f(rOut)} ${f(rOut)} 0 1 1 50 ${f(50 + rOut)} A ${f(rOut)} ${f(rOut)} 0 1 1 50 ${f(50 - rOut)} Z ` +
