@@ -3153,4 +3153,62 @@ describe('components/charts — series options, trendlines and axes', () => {
             else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
         }
     });
+
+    it('horizontal y-axis thins wrapped categories that overflow their row, keeping first and last (#12)', () => {
+        const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText: (s: string) => ({ width: s.length * 7 }),
+        } as unknown as CanvasRenderingContext2D);
+        const wDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 390 });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return (this as HTMLElement).classList?.contains('lm-chart-plot') ? 220 : 320;
+            },
+        });
+        try {
+            const templates = [
+                'Northern Region Customer Operations',
+                'Digital Channels & Growth Partnerships',
+                'Procurement Quality & Excellence Office',
+            ];
+            const cats = Array.from({ length: 50 }, (_, i) => `${templates[i % 3]} ${i + 1}`);
+            h = t(Chart, {
+                type: 'stackedbar',
+                horizontal: true,
+                labels: false,
+                categories: cats,
+                series: [
+                    { name: 'A', data: cats.map((_, i) => 50 + (i % 10) * 40) },
+                    { name: 'B', data: cats.map((_, i) => 20 + (i % 7) * 30) },
+                ],
+            });
+            const ycats = h.queryAll('.lm-chart-ycat');
+            expect(ycats.length).toBe(50);
+            const shown = ycats.map((e, i) => ({ i, text: e.textContent?.trim() || '', edge: e.getAttribute('data-edge') })).filter((x) => x.text);
+            expect(shown.length).toBeGreaterThanOrEqual(2);
+            expect(shown.length).toBeLessThan(12);
+            expect(shown[0].i).toBe(0);
+            expect(shown[0].edge).toBe('start');
+            expect(shown[shown.length - 1].i).toBe(49);
+            expect(shown[shown.length - 1].edge).toBe('end');
+            h.unmount();
+
+            h = t(Chart, {
+                type: 'bar',
+                horizontal: true,
+                categories: ['A fairly long category name one', 'Second moderately long label', 'Third extended entry', 'Short'],
+                series: [{ name: 'Score', data: [480, 360, 240, 110] }],
+            });
+            expect(h.queryAll('.lm-chart-ycat').map((e) => e.textContent?.trim()).filter(Boolean).length).toBe(4);
+        } finally {
+            spy.mockRestore();
+            if (wDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', wDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+            if (hDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', hDesc);
+            else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+        }
+    });
 });

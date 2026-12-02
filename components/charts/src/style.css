@@ -813,6 +813,9 @@
     overflow-wrap: break-word;
 }
 
+.lm-chart-ycat[data-edge='start'] { align-items: flex-start; }
+.lm-chart-ycat[data-edge='end'] { align-items: flex-end; }
+
 /* horizontal plot: no left gutter (ticks are on the bottom row) */
 .lm-chart-plot[data-orient='h'] {
     padding-left: 0;

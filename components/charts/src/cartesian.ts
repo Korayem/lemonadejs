@@ -1377,6 +1377,22 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         const valueRow = (row: { labels: string[]; mask: boolean[] }, top: boolean): View => html`<div class="lm-chart-xvalues"
             data-top="${top ? 'true' : false}">${row.labels.map(
             (lbl, i) => html`<div class="lm-chart-xval">${row.mask[i] ? html`<span>${lbl}</span>` : false}</div>`)}</div>`;
+        const ycatLabels = Array.from({ length: n }, (_, i) => (m.categories[i] != null ? String(m.categories[i]) : ''));
+        let ycatMask = ycatLabels.map(() => true);
+        let ycatThinned = false;
+        if (m.ylabels && hYSpec && plotH > 0 && n > 1) {
+            const textW = Math.max(20, ycatsW - 8);
+            const yLineH = Math.ceil(hYSpec.px * 1.25);
+            const rowH = plotH / n;
+            const heights = ycatLabels.map((s) => wrappedLineCount(s, textW, hYSpec.font, hYSpec.px, true) * yLineH);
+            if (!heights.every((h) => h <= rowH + 0.5)) {
+                ycatMask = thinTickMask(heights, plotH, 4, -1, 'slot-flush');
+                ycatThinned = ycatMask.some((v) => !v);
+            }
+        }
+        const yEdge = (i: number): string | false => (
+            !ycatThinned ? false : i === (m.yreverse ? n - 1 : 0) ? 'start' : i === (m.yreverse ? 0 : n - 1) ? 'end' : false
+        );
         const hVars: Record<string, string> = { '--lm-ycats-w': ycatsW + 'px' };
         if (padR > 10) hVars['--lm-chart-pad-r'] = padR + 'px';
         return html`<div class="lm-chart-plotblock" data-orient="h" style="${css(hVars)}">
@@ -1386,8 +1402,8 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
                     ${topScale && m.x2title ? html`<div class="lm-chart-xtitle lm-chart-xtitle-h lm-chart-x2title">${m.x2title}</div>` : false}
                     ${topRow ? valueRow(topRow, true) : false}
                     <div class="lm-chart-harea">
-                        ${m.ylabels ? html`<div class="lm-chart-ycats" data-reverse="${m.yreverse ? 'true' : false}">${Array.from({ length: n }, (_, i) =>
-                            html`<div class="lm-chart-ycat">${m.categories[i] != null ? m.categories[i] : ''}</div>`)}</div>` : false}
+                        ${m.ylabels ? html`<div class="lm-chart-ycats" data-reverse="${m.yreverse ? 'true' : false}">${ycatLabels.map((lbl, i) =>
+                            html`<div class="lm-chart-ycat" data-edge="${yEdge(i)}">${ycatMask[i] ? lbl : ''}</div>`)}</div>` : false}
                         <div class="lm-chart-plot" data-orient="h">
                             <div class="lm-chart-grid" data-orient="h" data-off="${m.gridlines ? false : 'true'}">${vticks.map(
                                 (t) => html`<div class="lm-chart-gridline" data-zero="${Math.abs(t - baseV) < 1e-9 ? 'true' : false}"></div>`,
