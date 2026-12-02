@@ -5,7 +5,7 @@
 import { css, html, type View } from 'lemonadejs';
 import { PALETTES, axisFontSpec, fillVar, showLabels, type Model, type NormPoint, type RenderCtx } from './model';
 import { DEFAULT_CHART_FONT, R, annulus, f, kbKeydown, measureTextWidth, niceScale, polar, roundedRing, textOn, tryPlaceBox, vbPlacer, wedge, type ObsBox } from './helpers';
-import { lineColor, markerStyle } from './cartesian';
+import { lineColor, markerStyle, wrappedLineCount } from './cartesian';
 
 /** Square-area viewBox placer for radial charts inside `.lm-chart-pie-area`. */
 const piePlacer = (m: Model, ctx: RenderCtx, em = 0.72, bold = false) => {
@@ -410,19 +410,12 @@ export const gaugeChart = (m: Model, ctx: RenderCtx): View => {
             x1="${x0.toFixed(2)}" y1="${y0.toFixed(2)}" x2="${x1.toFixed(2)}" y2="${y1.toFixed(2)}" />`;
     });
     const putGauge = piePlacer(m, ctx, 0.65);
-    const gOrder = scaleTicks.length > 1
-        ? [0, scaleTicks.length - 1, ...scaleTicks.map((_, i) => i).slice(1, -1)]
-        : scaleTicks.map((_, i) => i);
+    const gPos = scaleTicks.map((t) => ({ text: ctx.fmt(t), xy: polar(angleOf(t), r + 8) }));
     const gKeep = new Set<number>();
-    for (const i of gOrder) {
-        const [x, y] = polar(angleOf(scaleTicks[i]), r + 8);
-        if (putGauge(ctx.fmt(scaleTicks[i]), x, y)) gKeep.add(i);
-    }
-    const tickLabels = scaleTicks.map((t, i) => {
-        if (!gKeep.has(i)) return false as const;
-        const [x, y] = polar(angleOf(t), r + 8);
-        return html`<span class="lm-chart-gauge-tick" style="${css({ left: x.toFixed(2) + '%', top: y.toFixed(2) + '%' })}">${ctx.fmt(t)}</span>`;
-    });
+    const gOrder = gPos.length > 1 ? [0, gPos.length - 1, ...gPos.map((_, i) => i).slice(1, -1)] : gPos.map((_, i) => i);
+    for (const i of gOrder) if (putGauge(gPos[i].text, gPos[i].xy[0], gPos[i].xy[1])) gKeep.add(i);
+    const tickLabels = gPos.map((g, i) => (gKeep.has(i)
+        ? html`<span class="lm-chart-gauge-tick" style="${css({ left: g.xy[0].toFixed(2) + '%', top: g.xy[1].toFixed(2) + '%' })}">${g.text}</span>` : false as const));
     const svg = hasBands
         ? html`<svg class="lm-chart-pie" viewBox="0 0 100 100" aria-hidden="true">
             ${bandEls}${minorTicks}
@@ -468,23 +461,43 @@ export const funnelChart = (m: Model, ctx: RenderCtx): View => {
     const fBox = ctx.metrics.value;
     const fW = fBox && fBox.plotW > 0 ? fBox.plotW : 0;
     const fH = fBox && fBox.plotH > 0 ? fBox.plotH : 0;
-    const fSp = axisFontSpec(m.fonts, null, fBox ? fBox.fontSize : 16, fBox ? fBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.72, true);
-    const putFunnel = vbPlacer(fW, fH, 100, 100, fSp.font, fSp.px);
+    const padX = fBox && fW > 0 ? Math.max(0, (fBox.w - fW) / 2 - 2) : 0;
+    const fsz = fBox ? fBox.fontSize : 16;
+    const fSp = axisFontSpec(m.fonts, null, fsz, fBox ? fBox.fontFamily : DEFAULT_CHART_FONT, undefined, 11 / fsz, true);
     const fLh = Math.ceil(fSp.px * 1.25);
+    const fPlaced: ObsBox[] = [];
+    const fBounds: ObsBox | null = fW > 0 && fH > 0 ? { l: -padX, t: 0, r: fW + padX, b: fH } : null;
+    const rowH = fH > 0 ? fH / n : Infinity;
     const labels = pts.map((p, i) => {
         const text = (p.name ? p.name + ': ' : '') + ctx.fmt(p.value);
-        const midHalf = (half(p.value) + half(i + 1 < pts.length ? pts[i + 1].value : p.value)) / 2;
-        const insideW = ((midHalf * 2) / 100) * fW;
-        const tw = fW > 0 ? measureTextWidth(text, fSp.font, fSp.px) : 0;
-        const narrow = fW > 0 ? (half(p.value) < 16 || tw + 8 > insideW) : half(p.value) < 16;
+        const hv = half(p.value);
         const yPct = ((i + 0.5) / n) * 100;
-        if (fW > 0 && fH > 0) {
-            if (!narrow && fLh > fH / n - 2) return false as const;
-            const ok = narrow ? putFunnel(text, 50 + half(p.value) + 2, yPct, 'l') : putFunnel(text, 50, yPct, 'c');
-            if (!ok) return false as const;
+        const cy = (yPct / 100) * fH;
+        let out: string | false = hv < 16 ? 'true' : false;
+        let leftPct = out ? 50 + hv + 2 : 50;
+        let maxW = 0;
+        if (fBounds) {
+            const insideW = (((hv + half(i + 1 < pts.length ? pts[i + 1].value : p.value)) / 100) * fW) - 8;
+            const tw = measureTextWidth(text, fSp.font, fSp.px);
+            const rX = ((50 + hv + 2) / 100) * fW;
+            const lX = ((50 - hv - 2) / 100) * fW;
+            const sideW = fW + padX - rX;
+            const inH = hv >= 16 && insideW >= 32 ? wrappedLineCount(text, insideW, fSp.font, fSp.px, true) * fLh : Infinity;
+            const outH = sideW >= 32 ? wrappedLineCount(text, sideW, fSp.font, fSp.px, true) * fLh : Infinity;
+            const cands: Array<[string | false, number, number, number, number, number]> = [
+                [false, 50, fW / 2 - tw / 2, tw, hv >= 16 && tw <= insideW ? fLh : Infinity, 0],
+                ['true', 50 + hv + 2, rX, tw, fLh, 0],
+                ['l', 50 - hv - 2, lX - tw, tw, fLh, 0],
+                [false, 50, fW / 2 - insideW / 2, insideW, inH, Math.floor(insideW)],
+                ['true', 50 + hv + 2, rX, sideW, outH, Math.floor(sideW)],
+                ['l', 50 - hv - 2, lX - sideW, sideW, outH, Math.floor(sideW)],
+            ];
+            const hit = cands.find(([, , l, w, h]) => h <= rowH - 2 && tryPlaceBox(fPlaced, { l, t: cy - h / 2, r: l + w, b: cy + h / 2 }, fBounds, 1));
+            if (!hit) return false as const;
+            [out, leftPct, , , , maxW] = hit;
         }
-        return html`<div class="lm-chart-funnel-label" data-out="${narrow ? 'true' : false}"
-            style="${css({ top: yPct + '%', left: narrow ? (50 + half(p.value) + 2) + '%' : '50%' })}">${text}</div>`;
+        return html`<div class="lm-chart-funnel-label" data-out="${out}" data-wrap="${maxW ? 'true' : false}"
+            style="${css(maxW ? { top: yPct + '%', left: leftPct + '%', maxWidth: maxW + 'px' } : { top: yPct + '%', left: leftPct + '%' })}">${text}</div>`;
     });
     return html`<div class="lm-chart-pie-core">
         <div class="lm-chart-funnel">
@@ -670,17 +683,16 @@ export const pie = (m: Model, ctx: RenderCtx): View => {
         if (needsRelax) {
             const relax = (list: typeof items): boolean => {
                 for (const c of list) c.y = Math.max(minY, Math.min(maxY, c.origBy));
-                for (let i = 1; i < list.length; i++) if (list[i].y < list[i - 1].y + lhVb) list[i].y = list[i - 1].y + lhVb;
+                for (let i = 1; i < list.length; i++) list[i].y = Math.max(list[i].y, list[i - 1].y + lhVb);
                 if (list[list.length - 1].y > maxY) {
                     list[list.length - 1].y = maxY;
-                    for (let i = list.length - 2; i >= 0; i--) if (list[i].y > list[i + 1].y - lhVb) list[i].y = list[i + 1].y - lhVb;
+                    for (let i = list.length - 2; i >= 0; i--) list[i].y = Math.min(list[i].y, list[i + 1].y - lhVb);
                 }
                 return list[0].y >= minY - 0.1;
             };
             while (items.length > 1 && !relax(items)) {
-                let drop = 0;
-                for (let i = 1; i < items.length; i++) if (items[i].sl.frac < items[drop].sl.frac) drop = i;
-                items = items.filter((_, i) => i !== drop);
+                const minF = Math.min(...items.map((c) => c.sl.frac));
+                items = items.filter((c, i) => i !== items.findIndex((x) => x.sl.frac === minF));
             }
             relax(items);
         }
@@ -691,10 +703,7 @@ export const pie = (m: Model, ctx: RenderCtx): View => {
             };
             let bx = needsRelax && Math.abs(c.y - c.origBy) >= 0.2 ? elbowX(R + 4) : c.origBx;
             let ex = bx + side * 3.5;
-            if (areaSize > 0 && c.wPx > avail(ex)) {
-                bx = elbowX(R + 2);
-                ex = bx + side * 1.5;
-            }
+            if (areaSize > 0 && c.wPx > avail(ex)) { bx = elbowX(R + 2); ex = bx + side * 1.5; }
             if (areaSize <= 0 || c.wPx <= avail(ex)) resolved.set(c, { bx, y: c.y, ex });
         }
     }

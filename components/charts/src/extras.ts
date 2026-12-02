@@ -210,35 +210,26 @@ export const scatterChart = (m: Model, ctx: RenderCtx): View => {
         if (bubble) return [];
         const valSpec = axisFontSpec(m.fonts, null, sBox ? sBox.fontSize : 16, sBox ? sBox.fontFamily : DEFAULT_CHART_FONT, undefined, 0.68, true);
         const mkMap = new Map<(typeof all)[number], ObsBox>();
-        const mkBoxes: ObsBox[] = [];
-        if (xAvail > 0 && plotH > 0) {
-            for (const entry of all) {
-                const mr = (entry.s.markersize != null ? entry.s.markersize : 4.5) + 1.5;
-                const mx = xf(entry.p.x) * xAvail;
-                const my = (1 - yfOf(entry.s)(entry.p.value)) * plotH;
-                const mb: ObsBox = { l: mx - mr, t: my - mr, r: mx + mr, b: my + mr };
-                mkBoxes.push(mb);
-                mkMap.set(entry, mb);
-            }
-        }
+        const mkBoxes = xAvail > 0 && plotH > 0 ? all.map((entry) => {
+            const mr = (entry.s.markersize != null ? entry.s.markersize : 4.5) + 1.5;
+            const mx = xf(entry.p.x) * xAvail;
+            const my = (1 - yfOf(entry.s)(entry.p.value)) * plotH;
+            const mb: ObsBox = { l: mx - mr, t: my - mr, r: mx + mr, b: my + mr };
+            mkMap.set(entry, mb);
+            return mb;
+        }) : [];
         const scScene: LabelScene | null = xAvail > 0 && plotH > 0 ? {
             horizontal: false, segs: [], boxes: mkBoxes, bars: [], placedLabels: [],
-            bounds: { l: 0, t: -Math.ceil(valSpec.px * 1.25) - 6, r: xAvail, b: plotH },
-            valFont: valSpec.font, valPx: valSpec.px,
+            bounds: { l: 0, t: -Math.ceil(valSpec.px * 1.25) - 6, r: xAvail, b: plotH }, valFont: valSpec.font, valPx: valSpec.px,
         } : null;
-        const out: View[] = [];
-        for (const entry of all) {
-            if (!showLabels(entry.s, m)) continue;
+        return all.filter(({ s }) => showLabels(s, m)).flatMap((entry) => {
             const lx = xf(entry.p.x) * 100;
             const ly = (1 - yfOf(entry.s)(entry.p.value)) * 100;
             const text = ctx.fmt(entry.p.value);
             const dim = ctx.hover.value && ctx.hover.value !== entry.s.name ? 'true' : false;
-            if (scScene) {
-                const res = placePointLabel(scScene, (lx / 100) * xAvail, (ly / 100) * plotH, text, mkMap.get(entry));
-                if (res) out.push(pointLabel(lx, ly, text, dim, res.pos === 'below', res.backed));
-            } else out.push(pointLabel(lx, ly, text, dim));
-        }
-        return out;
+            const res = scScene ? placePointLabel(scScene, (lx / 100) * xAvail, (ly / 100) * plotH, text, mkMap.get(entry)) : { pos: 'above' as const, backed: false };
+            return res ? [pointLabel(lx, ly, text, dim, res.pos === 'below', res.backed)] : [];
+        });
     })();
 
     // bubble size legend (two reference circles)

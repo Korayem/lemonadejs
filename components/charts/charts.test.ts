@@ -3412,18 +3412,21 @@ describe('components/charts — series options, trendlines and axes', () => {
             expect(tmNames).not.toContain('Long Tiny Segment Name');
             h.unmount();
 
-            // 3. Funnel: wide label on narrow trapezoid moves outside (or hides if no room)
+            // 3. Funnel: narrow stage moves outside or wraps so every stage keeps its label (review of #15)
             h = t(Chart, {
-                type: 'funnel', height: 220, labels: true,
+                type: 'funnel', height: 240, labels: true,
                 series: [{ data: [
-                    { name: 'Visits', value: 1000 },
-                    { name: 'Signups', value: 260 },
-                    { name: 'Long Conversion Stage Name', value: 90 },
+                    { name: 'Site Visitors', value: 12400 },
+                    { name: 'Product Views', value: 6800 },
+                    { name: 'Cart Additions', value: 2400 },
+                    { name: 'Checkout Starts', value: 920 },
+                    { name: 'Completed Orders', value: 310 },
                 ] }],
             });
             const fLbls = h.queryAll('.lm-chart-funnel-label');
-            expect(fLbls.some((el) => el.textContent?.includes('Visits') && el.getAttribute('data-out') !== 'true')).toBe(true);
-            expect(fLbls.every((el) => !(el.textContent?.includes('Long Conversion Stage Name') && el.getAttribute('data-out') !== 'true'))).toBe(true);
+            expect(fLbls.length).toBe(5);
+            expect(fLbls.some((el) => el.textContent?.includes('Site Visitors') && el.getAttribute('data-out') !== 'true')).toBe(true);
+            expect(fLbls.some((el) => el.textContent?.includes('Completed Orders'))).toBe(true);
             h.unmount();
 
             // 4. Continuous datetime x-axis thins colliding ticks keeping first & last

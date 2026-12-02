@@ -88,7 +88,7 @@ interface CatLayout {
 
 /** Count lines `text` takes wrapped on whitespace within `maxLineW` px.
  *  Returns `Infinity` when a single word exceeds `maxLineW` (unless `breakWords`). */
-const wrappedLineCount = (
+export const wrappedLineCount = (
     text: string,
     maxLineW: number,
     font: string,
@@ -367,14 +367,9 @@ const placeBarLabel = (
             const t = neg ? bar.b + 3 + lift : bar.t - 3 - lh - lift;
             const cand: ObsBox = { l: cx - lw / 2, t, r: cx + lw / 2, b: t + lh };
             const band: ObsBox = neg ? { l: cand.l, t: bar.b, r: cand.r, b: cand.b } : { l: cand.l, t: cand.t, r: cand.r, b: bar.t };
-            if (scene.placedLabels.some((lbl) => boxHits(band, lbl, 1.5))
-                || (scene.lineLabels && scene.lineLabels.some((lbl) => boxHits(band, lbl, 1.5)))) break;
+            if (scene.placedLabels.some((lbl) => boxHits(band, lbl, 1.5)) || scene.lineLabels?.some((lbl) => boxHits(band, lbl, 1.5))) break;
             if (tryPut(cand, true)) {
-                return {
-                    reloc: true,
-                    backed: hitsDarkBody(scene, cand, bar.col, bar.slot),
-                    style: neg ? { marginTop: (3 + lift) + 'px' } : { marginBottom: (3 + lift) + 'px' },
-                };
+                return { reloc: true, backed: hitsDarkBody(scene, cand, bar.col, bar.slot), style: neg ? { marginTop: (3 + lift) + 'px' } : { marginBottom: (3 + lift) + 'px' } };
             }
         }
     }
@@ -1200,9 +1195,7 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         }
         if (endLabels.length && endLabels[endLabels.length - 1].y > 97) {
             endLabels[endLabels.length - 1].y = 97;
-            for (let i = endLabels.length - 2; i >= 0; i--) {
-                if (endLabels[i].y > endLabels[i + 1].y - endGap) endLabels[i].y = Math.max(3, endLabels[i + 1].y - endGap);
-            }
+            for (let i = endLabels.length - 2; i >= 0; i--) endLabels[i].y = Math.max(3, Math.min(endLabels[i].y, endLabels[i + 1].y - endGap));
         }
         for (const e of endLabels) {
             markers.push(html`<span class="lm-chart-line-endlabel" data-dim="${e.dim}"
@@ -1251,21 +1244,15 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         if (!continuousX || xTimePlotW <= 0 || xTicks.length < 2) return xTicks;
         const xSp = axisFontSpec(m.fonts, 'xlabels', box!.fontSize, box!.fontFamily);
         const ws = xTicks.map((tk) => measureTextWidth(tk.label, xSp.font, xSp.px));
-        if (!rightGap) {
-            const last = xTicks[xTicks.length - 1];
-            const over = Math.ceil((last.pos / 100) * xTimePlotW + ws[ws.length - 1] / 2 - xTimePlotW + 4);
-            if (over > gutters.right) {
-                gutters.vars['--lm-chart-pad-r'] = over + 'px';
-                xTimePlotW = Math.max(40, box!.plotW - gutters.left - over);
-            }
-        }
-        const fits = (idxs: number[]): boolean => idxs.every((idx, k) => k === 0
-            || (xTicks[idxs[k - 1]].pos / 100) * xTimePlotW + ws[idxs[k - 1]] / 2 + 6 <= (xTicks[idx].pos / 100) * xTimePlotW - ws[idx] / 2);
         const lastIdx = xTicks.length - 1;
+        if (!rightGap) {
+            const over = Math.ceil((xTicks[lastIdx].pos / 100) * xTimePlotW + ws[lastIdx] / 2 - xTimePlotW + 4);
+            if (over > gutters.right) { gutters.vars['--lm-chart-pad-r'] = over + 'px'; xTimePlotW = Math.max(40, box!.plotW - gutters.left - over); }
+        }
         for (let d = 1; d <= lastIdx; d++) {
             const count = Math.floor(lastIdx / d) + 1;
             const idxs = Array.from({ length: count }, (_, k) => Math.round((k * lastIdx) / (count - 1)));
-            if (fits(idxs)) return idxs.map((i) => xTicks[i]);
+            if (idxs.every((idx, k) => k === 0 || (xTicks[idxs[k - 1]].pos / 100) * xTimePlotW + ws[idxs[k - 1]] / 2 + 6 <= (xTicks[idx].pos / 100) * xTimePlotW - ws[idx] / 2)) return idxs.map((i) => xTicks[i]);
         }
         return [xTicks[0], xTicks[lastIdx]];
     })();
@@ -1733,8 +1720,7 @@ export const ohlcChart = (m: Model, ctx: RenderCtx): View => {
         const bb = yf(Math.min(o, c));
         const tip = (e: MouseEvent): void => ctx.showTip(e, m.categories[i] != null ? String(m.categories[i]) : '',
             [{ name: 'O', value: ctx.fmt(o), color, border: edge }, { name: 'H', value: ctx.fmt(h), color, border: edge }, { name: 'L', value: ctx.fmt(l), color, border: edge }, { name: 'C', value: ctx.fmt(c), color, border: edge }]);
-        const hTxt = ctx.fmt(h);
-        const lTxt = ctx.fmt(l);
+        const hTxt = ctx.fmt(h), lTxt = ctx.fmt(l);
         return html`<div class="lm-chart-ohlc" onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}">
             <div class="lm-chart-ohlc-wick" style="${css({ top: yf(h) + '%', height: (yf(l) - yf(h)) + '%', background: wick })}"></div>
             <div class="lm-chart-ohlc-body" style="${css({ top: bt + '%', height: Math.max(0.6, bb - bt) + '%', background: m.type === 'ohlc' ? 'none' : body, borderColor: edge, borderWidth: width })}"></div>
@@ -1766,9 +1752,7 @@ export const boxplotChart = (m: Model, ctx: RenderCtx): View => {
         const [mn, q1, md, q3, mx] = p.extra;
         const tip = (e: MouseEvent): void => ctx.showTip(e, m.categories[i] != null ? String(m.categories[i]) : '',
             [{ name: 'max', value: ctx.fmt(mx), color }, { name: 'Q3', value: ctx.fmt(q3), color }, { name: 'median', value: ctx.fmt(md), color }, { name: 'Q1', value: ctx.fmt(q1), color }, { name: 'min', value: ctx.fmt(mn), color }]);
-        const mxTxt = ctx.fmt(mx);
-        const mdTxt = ctx.fmt(md);
-        const mnTxt = ctx.fmt(mn);
+        const mxTxt = ctx.fmt(mx), mdTxt = ctx.fmt(md), mnTxt = ctx.fmt(mn);
         return html`<div class="lm-chart-box" onmousemove="${tip}" ontouchstart="${tip}" onmouseleave="${ctx.hideTip}">
             <div class="lm-chart-box-whisker" style="${css({ top: yf(mx) + '%', height: (yf(mn) - yf(mx)) + '%' })}"></div>
             <div class="lm-chart-box-cap" style="${css({ top: yf(mx) + '%' })}"></div>
@@ -1811,8 +1795,7 @@ export const rangeChart = (m: Model, ctx: RenderCtx): View => {
         const yLo = yf(low);
         const cat = m.categories[i] != null ? String(m.categories[i]) : '';
         const tip = (e: MouseEvent): void => ctx.showTip(e, cat, [{ name: '', value: ctx.fmt(low) + ' – ' + ctx.fmt(high), color }]);
-        const hiTxt = ctx.fmt(high);
-        const loTxt = ctx.fmt(low);
+        const hiTxt = ctx.fmt(high), loTxt = ctx.fmt(low);
         const mark = dumbbell
             ? html`<div class="lm-chart-dumbbell-link" style="${css({ top: yHi + '%', height: Math.max(0, yLo - yHi) + '%' })}"></div>
                 <span class="lm-chart-dumbbell-dot" data-end="lo" style="${css({ top: yLo + '%' })}"></span>

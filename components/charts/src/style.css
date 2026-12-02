@@ -1321,13 +1321,12 @@
     white-space: nowrap;
 }
 
-/* narrow segments: label sits outside to the right in dark text */
-.lm-chart-funnel-label[data-out='true'] {
-    transform: translate(0, -50%);
-    color: var(--lm-chart-text);
-    font-weight: 500;
-    text-shadow: none;
-}
+/* narrow segments: label sits outside in dark text (right by default, or left fallback) */
+.lm-chart-funnel-label[data-out='true'], .lm-chart-funnel-label[data-out='l'] { transform: translate(0, -50%); color: var(--lm-chart-text); font-weight: 500; text-shadow: none; }
+.lm-chart-funnel-label[data-out='l'] { transform: translate(-100%, -50%); text-align: right; }
+.lm-chart-funnel-label[data-wrap='true'] { white-space: normal; text-align: center; line-height: 1.2; }
+.lm-chart-funnel-label[data-out='true'][data-wrap='true'] { text-align: left; }
+.lm-chart-funnel-label[data-out='l'][data-wrap='true'] { text-align: right; }
 
 /* ---- candlestick / OHLC ---- */
 
