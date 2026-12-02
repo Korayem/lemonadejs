@@ -162,15 +162,7 @@ const layoutCategoryAxis = (
     };
 
     const fitWidth = slotW - 4;
-    if (explicitAngle != null) {
-        if (explicitAngle === 0) {
-            if (maxW <= fitWidth) return { mode: 'flat', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
-            if (fitWidth > 0 && labels.every((s, i) => widths[i] <= fitWidth || canWrapOnSpaces(s, fitWidth, 2, font, px))) {
-                return { mode: 'wrap', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
-            }
-            const step = Math.max(1, Math.ceil((maxW + 6) / Math.max(1, slotW)));
-            return { mode: 'flat', angle: 0, step, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
-        }
+    if (explicitAngle != null && explicitAngle !== 0) {
         const sinA = Math.sin((Math.abs(explicitAngle) * Math.PI) / 180);
         const step = Math.max(1, Math.ceil((lineH + 4) / Math.max(1, slotW * sinA)));
         return rotated(explicitAngle, step);
@@ -183,6 +175,11 @@ const layoutCategoryAxis = (
     // Tier 2: 2-line clean word-wrap on whitespace
     if (fitWidth > 0 && labels.every((s, i) => widths[i] <= fitWidth || canWrapOnSpaces(s, fitWidth, 2, font, px))) {
         return { mode: 'wrap', angle: 0, step: 1, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
+    }
+    // Explicit labelrotation: 0 forbids rotation → step flat labels instead
+    if (explicitAngle === 0) {
+        const step = Math.max(1, Math.ceil((maxW + 6) / Math.max(1, slotW)));
+        return { mode: 'flat', angle: 0, step, minHeight: 0, leftOverhang: 0, rightOverhang: 0 };
     }
     // Tier 3: angled labels (-35deg, else -45deg)
     if (slotW * Math.sin((35 * Math.PI) / 180) >= lineH + 4) return rotated(35, 1);
@@ -1373,37 +1370,10 @@ export const bars = (mFull: Model, ctx0: RenderCtx): View => {
         };
         const bottomRow = showBottom && m.xlabels ? hRowData(primary, xSpec) : null;
         const topRow = topScale && m.x2labels ? hRowData(topScale, x2Spec) : null;
-        // reserve right padding so the centred rightmost visible value tick stays inside the chart
+        // reserve right padding so the centred rightmost value tick (always kept by thinTickMask) stays inside the chart
         let padR = 10;
-        const checkPadR = (row: { widths: number[]; mask: boolean[] } | null): void => {
-            if (!row || !row.widths.length) return;
-            for (let i = row.widths.length - 1; i >= 0; i--) {
-                if (row.mask[i]) {
-                    const overhang = i === row.widths.length - 1
-                        ? Math.ceil(row.widths[i] / 2) + 2
-                        : Math.ceil(row.widths[i] / 2 - ((row.widths.length - 1 - i) / (row.widths.length - 1)) * hAvail) + 2;
-                    padR = Math.max(padR, overhang);
-                    break;
-                }
-            }
-        };
-        checkPadR(bottomRow);
-        checkPadR(topRow);
-        // Fixed-bound or dual-axis horizontal bars can't always expand hi; reserve right padding if a label still overhangs
-        if (!stacked && hAvail > 0) {
-            const valSpec = axisFontSpec(m.fonts, null, rootSize, rootFamily, undefined, 0.7, true);
-            for (const s of barSeries) {
-                if (!showLabels(s, m)) continue;
-                const sc = scaleOf(s);
-                for (const p of s.points) {
-                    if (p.gap || p.value === 0) continue;
-                    if ((p.value < sc.baseV) !== sc.rev) continue;
-                    const lw = Math.ceil(measureTextWidth(fmt(p.value), valSpec.font, valSpec.px)) + 8;
-                    const cv = Math.max(sc.lo, Math.min(sc.hi, p.value));
-                    const endPx = sc.frac(cv) * hAvail;
-                    if (endPx + lw > hAvail) padR = Math.max(padR, Math.ceil(endPx + lw - hAvail));
-                }
-            }
+        for (const row of [bottomRow, topRow]) {
+            if (row && row.widths.length) padR = Math.max(padR, Math.ceil(row.widths[row.widths.length - 1] / 2) + 2);
         }
         // value tick row of one scale (lo → hi, left to right); the top one
         // is the x2axis (the axis: 'right' series)
